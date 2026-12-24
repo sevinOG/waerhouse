@@ -1,0 +1,208 @@
+export class ApiError extends Error {
+  constructor(status, code, detail) {
+    super(detail || code || (status ? `HTTP ${status}` : "Network error"));
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code || "";
+    this.detail = detail || this.message;
+  }
+}
+
+export function normalizeServer(input) {
+  const parsed = new URL(String(input || "").trim());
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Server URL must start with http:// or https://");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Leave the pairing code in the code field");
+  }
+  return parsed.origin;
+}
+
+export function createApi({ getServer, getToken, onUnauthorized }) {
+  async function request(method, path, body, { auth = true, form = false } = {}) {
+    const headers = { Accept: "application/json" };
+    const token = auth ? getToken() : "";
+    if (token) headers.Authorization = `Bearer ${token}`;
+    let payload;
+    if (form) {
+      payload = body;
+    } else if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(getServer() + path, {
+        method,
+        headers,
+        body: payload,
+        cache: "no-store",
+      });
+    } catch {
+      throw new ApiError(0, "network", "Can't reach the server");
+    }
+    const text = await response.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+    if (response.status === 401 && auth) {
+      onUnauthorized();
+      throw new ApiError(401, data?.error || "unauthorized", data?.detail || "Sign in again");
+    }
+    if (!response.ok) {
+      throw new ApiError(response.status, data?.error || "error", data?.detail || response.statusText);
+    }
+    return data;
+  }
+
+  return {
+    health() {
+      return request("GET", "/api/v1/health", undefined, { auth: false });
+    },
+    pair(code, deviceName) {
+      return request("POST", "/api/v1/pair", { code, device_name: deviceName }, { auth: false });
+    },
+    me() {
+      return request("GET", "/api/v1/me");
+    },
+    echeStatus() {
+      return request("GET", "/api/v1/eche/status");
+    },
+    echeRun() {
+      return request("POST", "/api/v1/eche/run", { confirm: true });
+    },
+    echeStop() {
+      return request("POST", "/api/v1/eche/stop", { confirm: true });
+    },
+    echeFeed(since, kinds) {
+      const q = new URLSearchParams();
+      if (since) q.set("since", since);
+      if (kinds) q.set("kinds", kinds);
+      const tail = q.toString();
+      return request("GET", `/api/v1/eche/feed${tail ? `?${tail}` : ""}`);
+    },
+    echeVersions(refresh) {
+      return request("GET", "/api/v1/eche/versions" + (refresh ? "?refresh=1" : ""));
+    },
+    echeVersionStatus() {
+      return request("GET", "/api/v1/eche/versions/status");
+    },
+    echeVersionSwitch(commit) {
+      return request("POST", "/api/v1/eche/versions/switch", { confirm: true, commit });
+    },
+    echeVersionPrevious() {
+      return request("POST", "/api/v1/eche/versions/previous", { confirm: true });
+    },
+    aiPicker() {
+      return request("GET", "/api/v1/trading/ai-picker");
+    },
+    aiPickerModels(provider) {
+      return request("GET", `/api/v1/trading/ai-picker/models?provider=${encodeURIComponent(provider || "grokbot")}`);
+    },
+    aiPickerSave(body) {
+      return request("POST", "/api/v1/trading/ai-picker", body);
+    },
+    tradingStatus() {
+      return request("GET", "/api/v1/trading/status");
+    },
+    tradingEvents({ since, generation, limit = 200 } = {}) {
+      const query = new URLSearchParams();
+      query.set("limit", String(limit));
+      if (since !== undefined && since !== null) query.set("since", String(since));
+      if (generation !== undefined && generation !== null) query.set("generation", String(generation));
+      return request("GET", `/api/v1/trading/events?${query}`);
+    },
+    agents() {
+      return request("GET", "/api/v1/agents");
+    },
+    agentEditor() {
+      return request("GET", "/api/v1/agent-editor");
+    },
+    agent(agentId) {
+      return request("GET", `/api/v1/agents/${encodeURIComponent(agentId)}`);
+    },
+    createAgent(body) {
+      return request("POST", "/api/v1/agents", body);
+    },
+    updateAgent(agentId, body) {
+      return request("PATCH", `/api/v1/agents/${encodeURIComponent(agentId)}`, body);
+    },
+    chats() {
+      return request("GET", "/api/v1/chats");
+    },
+    createChat(body) {
+      return request("POST", "/api/v1/chats", body);
+    },
+    deleteChat(chatId) {
+      return request("DELETE", `/api/v1/chats/${encodeURIComponent(chatId)}`);
+    },
+    renameChat(chatId, title) {
+      return request("PATCH", `/api/v1/chats/${encodeURIComponent(chatId)}`, { title });
+    },
+    addMember(chatId, agentId) {
+      return request("POST", `/api/v1/chats/${encodeURIComponent(chatId)}/members`, { agent_id: agentId });
+    },
+    roomSettings(chatId) {
+      return request("GET", `/api/v1/chats/${encodeURIComponent(chatId)}/settings`).then((data) => data && data.settings);
+    },
+    saveRoomSettings(chatId, body) {
+      return request("PATCH", `/api/v1/chats/${encodeURIComponent(chatId)}/settings`, body).then((data) => data && data.settings);
+    },
+    removeMember(chatId, agentId) {
+      return request("DELETE", `/api/v1/chats/${encodeURIComponent(chatId)}/members/${encodeURIComponent(agentId)}`);
+    },
+    messages(chatId, { before, limit = 50 } = {}) {
+      const query = new URLSearchParams();
+      query.set("limit", String(limit));
+      if (before) query.set("before", before);
+      return request("GET", `/api/v1/chats/${encodeURIComponent(chatId)}/messages?${query}`);
+    },
+    toolRuns(chatId) {
+      return request("GET", `/api/v1/chats/${encodeURIComponent(chatId)}/tools`);
+    },
+    toolCalls(chatId, runId) {
+      return request("GET", `/api/v1/chats/${encodeURIComponent(chatId)}/tools/${encodeURIComponent(runId)}`);
+    },
+    send(chatId, text, clientId, files) {
+      const path = `/api/v1/chats/${encodeURIComponent(chatId)}/messages`;
+      if (files && files.length) {
+        const form = new FormData();
+        form.append("text", text || "");
+        form.append("client_id", clientId || "");
+        for (const file of files) form.append("file", file, file.name || "file");
+        return request("POST", path, form, { form: true });
+      }
+      return request("POST", path, {
+        text,
+        client_id: clientId,
+      });
+    },
+    stop(chatId) {
+      return request("POST", `/api/v1/chats/${encodeURIComponent(chatId)}/stop`);
+    },
+    async mediaBlob(url) {
+      const absolute = new URL(url, `${getServer()}/`).toString();
+      const headers = {};
+      const token = getToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+      let response;
+      try {
+        response = await fetch(absolute, { headers, cache: "no-store" });
+      } catch {
+        throw new ApiError(0, "network", "Can't reach the server");
+      }
+      if (response.status === 401) {
+        onUnauthorized();
+        throw new ApiError(401, "unauthorized", "Sign in again");
+      }
+      if (!response.ok) throw new ApiError(response.status, "media", "Attachment failed to load");
+      return response.blob();
+    },
+  };
+}

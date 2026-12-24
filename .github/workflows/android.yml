@@ -1,0 +1,191 @@
+name: Android
+
+# Build the Waerhouse Android shell when android/ changes, and publish a
+# test APK only for tags named mobile-v* (for example mobile-v0.1.0).
+#
+# Do not match plain v* tags. Those belong to the desktop app's releases.
+# Path filters are not applied to tag pushes, so the tag filter itself is
+# mobile-v* and nothing else. Branch pushes still need an android/ change.
+# Jobs also refuse any other tag, and only the release job publishes anything.
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "mobile-v*"
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Unit tests and release APK
+    if: ${{ github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/tags/mobile-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        run: bash android/tools/install_sdk.sh
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Choose the version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/mobile-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#mobile-v}"
+          else
+            VERSION="0.3.2"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create a throwaway test keystore
+        run: |
+          set +x
+          PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::$PASS"
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/waerhouse-test.keystore" \
+            -alias waerhouse \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=Waerhouse Test Build, OU=CI, O=Waerhouse, L=NA, ST=NA, C=US"
+          {
+            echo "WAERHOUSE_STORE_FILE=$RUNNER_TEMP/waerhouse-test.keystore"
+            echo "WAERHOUSE_STORE_PASSWORD=$PASS"
+            echo "WAERHOUSE_KEY_ALIAS=waerhouse"
+            echo "WAERHOUSE_KEY_PASSWORD=$PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Test and build the release APK
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace -PversionName="${{ steps.version.outputs.version }}"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk "dist/waerhouse-mobile-${{ steps.version.outputs.version }}.apk"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: waerhouse-mobile-apk
+          path: android/dist/waerhouse-mobile-*.apk
+          if-no-files-found: error
+
+  emulator:
+    name: Emulator screenshots
+    # Screenshots are useful and flaky. A failure here must not block the prerelease.
+    continue-on-error: true
+    if: ${{ github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/tags/mobile-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM
+        run: |
+          if [[ ! -e /dev/kvm ]]; then
+            echo "KVM is not available; the emulator cannot boot." >&2
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 666 /dev/kvm || true
+
+      - name: Boot the emulator and take screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 2048
+          cores: 2
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash android/tools/ci_emulator.sh
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: android/screenshots/
+          if-no-files-found: warn
+
+  release:
+    name: Test release
+    # The emulator screenshot job is flaky and does not gate the prerelease.
+    needs: [build]
+    if: ${{ startsWith(github.ref, 'refs/tags/mobile-v') && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Download the APK
+        uses: actions/download-artifact@v4
+        with:
+          name: waerhouse-mobile-apk
+          path: dist
+
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#mobile-v}"
+          APK="$(echo dist/waerhouse-mobile-*.apk)"
+          test -f "$APK"
+          cat > release-notes.txt <<EOF
+          This is a test build of the Waerhouse Android shell.
+
+          The APK is signed with a throwaway keystore generated in CI for this run. No signing secret is stored in the repository. The signature is not a production identity and can change if this workflow is run again. If Android refuses to install it over an older copy, uninstall that copy and install this one.
+
+          Install steps are in android/README.md. The phone needs Tailscale connected, and Mobile turned on in Waerhouse settings, before the shell can reach the PC.
+          EOF
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$APK" \
+              --title "Waerhouse Mobile ${VERSION} (test build)" \
+              --prerelease \
+              --notes-file release-notes.txt
+          fi

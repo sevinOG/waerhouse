@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext HTTP is for the Waerhouse tailnet only.
+
+  Android's <domain> element matches one hostname or one IP literal. It has
+  no CIDR syntax, so 100.64.0.0/10 (4,194,304 addresses) cannot be written
+  here. IP literals therefore follow base-config, which permits cleartext,
+  and ServerUrlPolicy rejects every IP outside that Tailscale range before
+  a request is made. WebViewClient also drops cleartext to any other host.
+
+  Public DNS names are denied cleartext below. *.ts.net is the exception,
+  which covers any tailnet host. The "net" suffix
+  is not in the deny list: a deny on "net" would also match ts.net if the
+  platform ever preferred the shorter domain.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">com</domain>
+        <domain includeSubdomains="true">org</domain>
+        <domain includeSubdomains="true">io</domain>
+        <domain includeSubdomains="true">app</domain>
+        <domain includeSubdomains="true">dev</domain>
+        <domain includeSubdomains="true">ai</domain>
+        <domain includeSubdomains="true">co</domain>
+        <domain includeSubdomains="true">uk</domain>
+        <domain includeSubdomains="true">de</domain>
+        <domain includeSubdomains="true">me</domain>
+        <domain includeSubdomains="true">xyz</domain>
+        <domain includeSubdomains="true">info</domain>
+        <domain includeSubdomains="true">biz</domain>
+        <domain includeSubdomains="true">online</domain>
+        <domain includeSubdomains="true">site</domain>
+        <domain includeSubdomains="true">tech</domain>
+        <domain includeSubdomains="true">cloud</domain>
+        <domain includeSubdomains="true">edu</domain>
+        <domain includeSubdomains="true">gov</domain>
+        <domain includeSubdomains="true">us</domain>
+        <domain includeSubdomains="true">ca</domain>
+        <domain includeSubdomains="true">au</domain>
+        <domain includeSubdomains="true">fr</domain>
+        <domain includeSubdomains="true">jp</domain>
+        <domain includeSubdomains="true">cn</domain>
+        <domain includeSubdomains="true">in</domain>
+        <domain includeSubdomains="true">br</domain>
+        <domain includeSubdomains="true">nl</domain>
+        <domain includeSubdomains="true">se</domain>
+        <domain includeSubdomains="true">no</domain>
+        <domain includeSubdomains="true">es</domain>
+        <domain includeSubdomains="true">it</domain>
+        <domain includeSubdomains="true">local</domain>
+    </domain-config>
+
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">ts.net</domain>
+    </domain-config>
+</network-security-config>

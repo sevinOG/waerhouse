@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Waerhouse wrap fixture</title>
+  <link rel="stylesheet" href="../css/app.css">
+</head>
+<body>
+  <div id="app">
+    <div class="banner show open">Connected</div>
+    <div class="view">
+      <section class="screen chat-screen">
+        <header class="chat-header">
+          <button type="button" class="icon-btn" aria-label="Back">←</button>
+          <div class="chat-heading">
+            <p class="eyebrow">Room</p>
+            <h1>Main</h1>
+            <div class="status-line"><span class="dot idle"></span><span>Idle</span></div>
+          </div>
+        </header>
+        <div class="transcript">
+          <div class="transcript-inner">
+            <article class="msg agent">
+              <div class="who">Ada Voss</div>
+              <div class="bubble" data-bar="0">
+                <div class="bubble-body">
+                  <p>As you saw, if the tool does not receive the entire file, the rest is gone. The call is <code>tool_files_edit</code>.</p>
+                  <h3>The Proposal: A Search-and-Replace Tool</h3>
+                  <p>Instead of replacing the whole file, this tool would perform a search and replace and stay more efficient for an agent. See <a href="https://example.com/waerhouse/tools/files/edit/search-and-replace-reference">https://example.com/waerhouse/tools/files/edit/search-and-replace-reference</a>.</p>
+                  <p><strong>How it would work:</strong> The tool would take three arguments: <code>path</code>, <code>search_string</code>, and <code>replacement_string</code>.</p>
+                  <p><strong>The logic would be:</strong></p>
+                  <ol>
+                    <li>Resolve the path safely (using your existing <code>_resolve_path_within_workspace</code> helper).</li>
+                    <li>Read the existing file content.</li>
+                    <li>Search for the exact <code>search_string</code> within that content.</li>
+                    <li>Replace only that specific portion with the <code>replacement_string</code>.</li>
+                    <li>Write the updated content back to the file.</li>
+                  </ol>
+                  <p><strong>Why this solves the problem:</strong></p>
+                  <ul>
+                    <li><strong>Safety:</strong> If the <code>search_string</code> isn't found, the tool fails closed instead of deleting the whole file unless you specifically asked it to.</li>
+                    <li><strong>Efficiency:</strong> I would only need to send the tiny snippet of context.</li>
+                    <li><strong>Resilience:</strong> Even if my response gets cut off by a token limit, the <code>replacement_string</code> I was trying to send can be retried without rewriting <code>builtin.py</code>.</li>
+                  </ul>
+                  <pre><code>def edit_file(path, search_string, replacement_string):
+    resolved = _resolve_path_within_workspace(path)
+    original = resolved.read_text(encoding="utf-8")
+    if search_string not in original:
+        raise LookupError(f"search_string was not found in {resolved}")
+    updated = original.replace(search_string, replacement_string, 1)
+    resolved.write_text(updated, encoding="utf-8")
+    return {"path": str(resolved), "replaced": True}</code></pre>
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr><th>Argument</th><th>Example</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr><td><code>path</code></td><td>waerhouse/tools/builtin.py</td></tr>
+                        <tr><td><code>search_string</code></td><td>def _resolve_path_within_workspace(path):</td></tr>
+                        <tr><td><code>replacement_string</code></td><td>def _resolve_path_within_workspace(path, root):</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <img class="md-img" alt="Wide diagram" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='960' height='80'%3E%3Crect width='960' height='80' fill='%23161922'/%3E%3Crect x='8' y='16' width='944' height='48' fill='%237c6df2'/%3E%3C/svg%3E">
+                </div>
+              </div>
+              <div class="meta-line">9:53 PM</div>
+            </article>
+          </div>
+        </div>
+        <form class="composer">
+          <textarea rows="1" placeholder="Message" aria-label="Message"></textarea>
+          <button type="submit" class="send" aria-label="Send" disabled>→</button>
+        </form>
+      </section>
+    </div>
+  </div>
+</body>
+</html>

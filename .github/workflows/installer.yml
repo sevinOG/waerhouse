@@ -1,0 +1,117 @@
+name: Installer
+
+# Build the end-user Windows installer (Waerhouse-Installer.exe) and upload it as a
+# workflow artifact. This workflow never publishes a release.
+
+on:
+  push:
+    branches:
+      - "release-installer"
+      - "release-integration"
+      - "main"
+    paths:
+      - "installer/**"
+      - "waerhouse/**"
+      - "mobile_web/**"
+      - "requirements.txt"
+      - "tests/test_installer.py"
+      - "scripts/export_public.py"
+      - ".github/workflows/installer.yml"
+  pull_request:
+    paths:
+      - "installer/**"
+      - ".github/workflows/installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the builder
+        run: python -m pip install -r installer/requirements-build.txt -r requirements.txt
+
+      - name: Test the installer logic
+        run: python -m pytest -q tests/test_installer.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+      - name: Build Waerhouse-Installer.exe
+        run: python installer/build_installer.py
+
+      - name: Check the silent install in a per-user folder
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "Programs\Waerhouse"
+          $p = Start-Process -FilePath "dist\Waerhouse-Installer.exe" -ArgumentList "--silent", "--install-dir", "`"$dir`"", "--log", "`"$env:RUNNER_TEMP\install.log`"" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\install.log"
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+          foreach ($f in @("launch_waerhouse.pyw", "waerhouse_public.json", ".venv\Scripts\pythonw.exe", ".waerhouse_install_manifest.json", "Uninstall Waerhouse.exe")) {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "Missing $f" }
+          }
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $programs = [Environment]::GetFolderPath('Programs')
+          $lnk = Join-Path $desktop "Waerhouse.lnk"
+          if (-not (Test-Path $lnk)) { throw "Missing desktop shortcut" }
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+          "Shortcut target: $($s.TargetPath) $($s.Arguments)"
+          if ($s.TargetPath -notmatch 'pythonw\.exe$') { throw "Shortcut does not use pythonw" }
+          if (-not (Test-Path (Join-Path $programs "Waerhouse\Waerhouse.lnk"))) { throw "Missing Start menu shortcut" }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Waerhouse'
+          if (-not (Test-Path $key)) { throw "Missing Apps & features entry" }
+          Get-ItemProperty $key | Format-List DisplayName, DisplayVersion, InstallLocation, UninstallString
+          $models = Get-ChildItem -Path $dir -Recurse -Include *.gguf, *.safetensors, *.ckpt, *.onnx -ErrorAction SilentlyContinue
+          if ($models) { throw "Model files were installed" }
+          if (Test-Path (Join-Path $dir "waerhouse\trading")) { throw "Trading package was installed in public build" }
+
+      - name: Start the installed app hidden and check the public-build switch
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "Programs\Waerhouse"
+          $env:WAERHOUSE_HOME = Join-Path $env:RUNNER_TEMP "wh-home"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          Remove-Item Env:WAERHOUSE_PUBLIC_BUILD -ErrorAction SilentlyContinue
+          $py = Join-Path $dir ".venv\Scripts\pythonw.exe"
+          $p = Start-Process -FilePath $py -ArgumentList "`"$dir\launch_waerhouse.pyw`"", "--smoke" -WorkingDirectory $dir -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installed app --smoke exited with $($p.ExitCode)" }
+          "Installed app started through pythonw and exited cleanly."
+
+      - name: Silent uninstall keeps user data
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "Programs\Waerhouse"
+          $data = Join-Path $env:LOCALAPPDATA "Waerhouse"
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          Set-Content -Path (Join-Path $data "keep.txt") -Value "keep"
+          $u = Join-Path $dir "Uninstall Waerhouse.exe"
+          $p = Start-Process -FilePath $u -ArgumentList "--uninstall", "--silent" -WorkingDirectory $env:RUNNER_TEMP -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstaller exited with $($p.ExitCode)" }
+          Start-Sleep -Seconds 8
+          if (Test-Path $dir) { Get-ChildItem -Force $dir; throw "Install folder still exists" }
+          if (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) "Waerhouse.lnk")) { throw "Desktop shortcut still exists" }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Waerhouse') { throw "Apps & features entry still exists" }
+          if (-not (Test-Path (Join-Path $data "keep.txt"))) { throw "User data was removed" }
+          "Uninstall removed the program, shortcuts and registry entry, and kept user data."
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Waerhouse-Installer
+          path: dist/Waerhouse-Installer.exe
+          if-no-files-found: error

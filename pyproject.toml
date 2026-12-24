@@ -1,0 +1,36 @@
+[project]
+name = "waerhouse"
+version = "1.0.0"
+description = "Desktop host for group chats with your own AI agents"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6-Essentials==6.12.1",
+    "PySide6-Addons==6.12.1",
+    "requests==2.34.2",
+    "keyring==25.7.0",
+    "Pillow==13.0.0",
+    "imageio-ffmpeg==0.8.1",
+    "aiohttp==3.13.2",
+    "segno==1.6.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "pytest-qt==4.5.0"]
+
+[project.scripts]
+waerhouse = "waerhouse.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["waerhouse*"]
+
+[tool.setuptools.package-data]
+waerhouse = ["assets/*", "localgen/lipsync/*.png", "localgen/lipsync/*.npz", "localgen/lipsync/*.txt", "eche/pin.json", "eche/runtime/*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"

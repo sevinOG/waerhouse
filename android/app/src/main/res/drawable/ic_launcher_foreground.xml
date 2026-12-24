@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Warehouse mark. The door and window are cut out so the accent background shows through. -->
+    <path
+        android:fillColor="#F4F4F8"
+        android:fillType="evenOdd"
+        android:pathData="M54,30 L84,50 L74,50 L74,82 L34,82 L34,50 L24,50 Z M48,64 H60 V82 H48 Z M42,54 H50 V62 H42 Z" />
+</vector>

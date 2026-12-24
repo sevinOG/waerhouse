@@ -1,0 +1,114 @@
+name: Desktop
+
+# Build the windowless Waerhouse.exe launcher, and publish it only for tags
+# named desktop-v* (for example desktop-v0.1.0).
+#
+# Do not match plain v* tags or mobile-v* tags. Those belong to other releases.
+# Path filters are not applied to tag pushes, so the tag filter itself is
+# desktop-v* and nothing else. Branch pushes still need a launcher change.
+# The release job is the only one that publishes anything.
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "desktop-v*"
+    paths:
+      - "waerhouse/desktop_boot.py"
+      - "waerhouse/noconsole_hook.py"
+      - "waerhouse/proc_children.py"
+      - "waerhouse/winproc.py"
+      - "waerhouse/__main__.py"
+      - "waerhouse/ui/tray.py"
+      - "waerhouse/assets/icon.png"
+      - "tools/build_windows_exe.py"
+      - "RUN_HIDDEN.vbs"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "waerhouse/desktop_boot.py"
+      - "waerhouse/noconsole_hook.py"
+      - "waerhouse/proc_children.py"
+      - "waerhouse/winproc.py"
+      - "waerhouse/__main__.py"
+      - "waerhouse/ui/tray.py"
+      - "waerhouse/assets/icon.png"
+      - "tools/build_windows_exe.py"
+      - "RUN_HIDDEN.vbs"
+      - ".github/workflows/desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  exe:
+    name: Windowless exe
+    if: ${{ github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/tags/desktop-v') }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the builder
+        run: python -m pip install --upgrade pip pyinstaller pillow
+
+      - name: Build Waerhouse.exe
+        run: python tools/build_windows_exe.py
+
+      - name: Upload the exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Waerhouse-exe
+          path: dist/Waerhouse.exe
+          if-no-files-found: error
+
+  release:
+    name: Prerelease
+    needs: exe
+    if: ${{ startsWith(github.ref, 'refs/tags/desktop-v') && needs.exe.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the exe
+        uses: actions/download-artifact@v4
+        with:
+          name: Waerhouse-exe
+          path: dist
+
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#desktop-v}"
+          EXE="dist/Waerhouse.exe"
+          test -f "$EXE"
+          cat > release-notes.txt <<EOF
+          Windowless launcher for the Waerhouse desktop app.
+
+          This is not a full install. Copy Waerhouse.exe into the Waerhouse folder, next to RUN.bat and .venv. Double-click it. It starts the Python already in that folder with pythonw, so no console window opens. llama-server, Eche, and the other tools stay the copies already on the PC.
+
+          The tray icon has Open Waerhouse, Restart, Open logs folder, and Quit. Quit and Restart stop llama-server as well as the app. A second double-click focuses the window that is already open.
+
+          RUN.bat is unchanged and still opens a console. Waerhouse.exe --console does the same. Waerhouse.exe --restart kills the running tree and starts it hidden again.
+          EOF
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$EXE" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$EXE" \
+              --title "Waerhouse desktop ${VERSION}" \
+              --prerelease \
+              --notes-file release-notes.txt
+          fi

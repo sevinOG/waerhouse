@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Waerhouse</string>
+    <string name="setup_kicker">WAERHOUSE</string>
+    <string name="setup_title">Connect to your PC</string>
+    <string name="setup_body">The phone reaches Waerhouse over Tailscale. Turn on Mobile in Waerhouse settings on your PC, then test the connection.</string>
+    <string name="server_url_hint">http://tailscale-host:7488</string>
+    <string name="test_connection">Test connection</string>
+    <string name="save_open">Save and open</string>
+    <string name="checking">Checking…</string>
+    <string name="connected">Connected. The server is reachable.</string>
+    <string name="connected_version">Connected. Server version %1$s.</string>
+    <string name="test_failed">Couldn\'t reach the server. Check that Tailscale is connected, and that Mobile is on in Waerhouse settings.</string>
+    <string name="bad_url">Use a ts.net name or an IP in 100.64.0.0/10.</string>
+    <string name="error_title">Can\'t reach Waerhouse</string>
+    <string name="error_body">Check that Tailscale is connected on this phone, and that Mobile is turned on in Waerhouse settings on your PC.</string>
+    <string name="placeholder_title">Server reachable</string>
+    <string name="placeholder_body">The server is reachable, but the web app isn\'t installed yet.</string>
+    <string name="retry">Try again</string>
+    <string name="change_server">Change server</string>
+    <string name="connecting">Connecting…</string>
+    <string name="connecting_body">Looking for the Waerhouse server.</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="download_blocked">That download was blocked.</string>
+    <string name="attach_file">Attach a file</string>
+</resources>

@@ -1,0 +1,672 @@
+import { createApi, normalizeServer } from "./api.js";
+import { keyboardFrame } from "./keyboard.js";
+import { el, icon, uuid } from "./dom.js";
+import { mountAgentEditor, mountNewChat, mountRoom } from "./manage.js";
+import { dropBlobs, mountAgents, mountChat, mountChats, mountPair, mountSettings, toast } from "./screens.js";
+import { connectStream } from "./stream.js";
+import { mountEche } from "./eche.js";
+import {
+  state,
+  loadSession,
+  saveSession,
+  clearToken,
+  bucket,
+  setChats,
+  upsertChat,
+  setAgentStatus,
+  rememberLast,
+  applyPreviewToThread,
+  threadNeedsPreview,
+  upsertMessage,
+  addPending,
+  ackPending,
+  failPending,
+  retryPending,
+  appendDelta,
+  markMessageError,
+  mergePage,
+  chatById,
+  markSeen,
+  removeAgent,
+  removeChat,
+  upsertAgent,
+} from "./state.js";
+
+loadSession();
+
+const app = document.getElementById("app");
+const banner = el("div", { class: "banner", role: "status" });
+banner.setAttribute("aria-live", "polite");
+const viewRoot = el("div", { class: "view" });
+const tabs = buildTabs();
+const toastNode = el("div", { id: "toast", role: "status" });
+app.append(banner, viewRoot, tabs, toastNode);
+
+let view = null;
+let viewKey = "";
+let streamHandle = null;
+let streamGen = 0;
+let bannerTimer = 0;
+
+const api = createApi({
+  getServer: () => state.serverUrl,
+  getToken: () => state.token,
+  onUnauthorized() {
+    signOut();
+  },
+});
+
+function buildTabs() {
+  const nav = el("nav", { class: "tabs", "aria-label": "Primary" });
+  for (const [href, name, label] of [
+    ["#/chats", "chats", "Chats"],
+    ["#/agents", "agents", "Agents"],
+    ["#/trading", "trading", "Trading"],
+    ["#/eche", "eche", "Eche"],
+    ["#/settings", "settings", "Settings"],
+  ]) {
+    const link = el("a", { href });
+    if (name === "trading") {
+      link.dataset.feature = "trading";
+      link.hidden = !state.features.trading;
+    }
+    link.innerHTML = icon(name);
+    link.append(el("span", { text: label }));
+    nav.append(link);
+  }
+  return nav;
+}
+
+function parseRoute() {
+  if (!state.token) return { name: "pair", key: "pair" };
+  const parts = (location.hash || "#/chats").replace(/^#/, "").split("/").filter(Boolean);
+  const head = parts[0] || "chats";
+  if (head === "chat" && parts[1] && parts[2] === "room" && !parts[3]) {
+    const id = decodeURIComponent(parts[1]);
+    return { name: "room", id, key: `room:${id}` };
+  }
+  if (head === "chat" && parts[1]) {
+    const id = decodeURIComponent(parts.slice(1).join("/"));
+    return { name: "chat", id, key: `chat:${id}` };
+  }
+  if (head === "chats" && parts[1] === "new") return { name: "new-chat", key: "new-chat" };
+  if (head === "agents" && parts[1] === "new") return { name: "agent-edit", id: "", key: "agent-edit:new" };
+  if (head === "agents" && parts[1]) {
+    const id = decodeURIComponent(parts[1]);
+    return { name: "agent-edit", id, key: `agent-edit:${id}` };
+  }
+  if (head === "agents") return { name: "agents", key: "agents" };
+  if (head === "settings") return { name: "settings", key: "settings" };
+  if (head === "trading" && state.features.trading) return { name: "trading", key: "trading" };
+  if (head === "eche") return { name: "eche", key: "eche" };
+  return { name: "chats", key: "chats" };
+}
+
+function updateBanner() {
+  const labels = {
+    connecting: "Connecting…",
+    reconnecting: "Reconnecting…",
+    offline: "Offline. Will retry.",
+    open: "Connected",
+  };
+  const visible = Boolean(state.token) && (state.connection !== "open" || state.bannerFlash);
+  if (!visible) {
+    banner.className = "banner";
+    banner.textContent = "";
+    return;
+  }
+  banner.className = `banner show ${state.connection}`;
+  banner.textContent = labels[state.connection] || "";
+}
+
+function setConnection(status) {
+  state.connection = status;
+  state.bannerFlash = status === "open";
+  updateBanner();
+  clearTimeout(bannerTimer);
+  if (status === "open") {
+    bannerTimer = setTimeout(() => {
+      state.bannerFlash = false;
+      updateBanner();
+    }, 1200);
+  }
+}
+
+function updateTabs(route) {
+  const hidden = route.name === "pair" || route.name === "chat" || route.name === "new-chat" || route.name === "agent-edit" || route.name === "room";
+  tabs.hidden = hidden;
+  const current = route.name === "agents" ? "#/agents" : route.name === "settings" ? "#/settings" : route.name === "trading" ? "#/trading" : route.name === "eche" ? "#/eche" : "#/chats";
+  for (const link of tabs.querySelectorAll("a")) {
+    if (!hidden && link.getAttribute("href") === current) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+function stopStream() {
+  streamGen += 1;
+  if (streamHandle) {
+    streamHandle.stop();
+    streamHandle = null;
+  }
+}
+
+function startStream() {
+  stopStream();
+  if (!state.token) return;
+  const generation = streamGen;
+  streamHandle = connectStream({
+    url: () => state.serverUrl,
+    token: () => state.token,
+    onStatus(status) {
+      if (generation !== streamGen) return;
+      setConnection(status);
+    },
+    onEvent(event) {
+      if (generation !== streamGen) return;
+      handleEvent(event);
+    },
+    onUnauthorized() {
+      if (generation !== streamGen) return;
+      signOut();
+    },
+  });
+}
+
+function signOut(notice = "This phone was signed out. Pair again.") {
+  if (state.signedOut) return;
+  state.signedOut = true;
+  clearToken();
+  dropBlobs();
+  state.buckets.clear();
+  state.chats = [];
+  state.agents = [];
+  state.loadedLists = false;
+  state.me = null;
+  state.activeChatId = null;
+  state.seen.clear();
+  state.connection = "offline";
+  state.bannerFlash = false;
+  state.pairNotice = notice;
+  state.serverVersion = "";
+  stopStream();
+  updateBanner();
+  if ((location.hash || "#/pair") !== "#/pair") location.hash = "#/pair";
+  else render();
+}
+
+function refreshChrome() {
+  if (state.pausingPaint) return;
+  if (viewKey === "chats" || viewKey === "agents" || viewKey === "settings" || viewKey.startsWith("room:")) view?.update?.();
+  else view?.updateHeader?.();
+}
+
+function paintChat(chatId, { pin = false } = {}) {
+  if (!chatId || state.pausingPaint) return;
+  if (viewKey === `chat:${chatId}` && view?.rebuild) {
+    view.rebuild({ stick: pin || view.isNearBottom(), pin });
+    return;
+  }
+  if (viewKey === "chats" || viewKey === "agents") view?.update?.();
+}
+
+function handleEvent(event) {
+  if (!event || typeof event.type !== "string") return;
+  if (event.type === "hello") {
+    state.serverVersion = event.server_version || "";
+    resync();
+    return;
+  }
+  if (event.type === "message.created" && event.message) {
+    upsertMessage(event.message);
+    rememberLast(event.message);
+    paintChat(event.message.chat_id);
+    return;
+  }
+  if (event.type === "message.delta") {
+    appendDelta(event);
+    if (state.pausingPaint) return;
+    if (viewKey === `chat:${event.chat_id}` && view?.onDelta) view.onDelta(event.message_id);
+    return;
+  }
+  if (event.type === "message.done" && event.message) {
+    upsertMessage(event.message);
+    rememberLast(event.message);
+    paintChat(event.message.chat_id);
+    return;
+  }
+  if (event.type === "message.error") {
+    markMessageError(event);
+    paintChat(event.chat_id);
+    return;
+  }
+  if (event.type === "agent.status") {
+    setAgentStatus(event.agent_id, event.status);
+    refreshChrome();
+    return;
+  }
+  if (event.type === "chat.updated" && event.chat) {
+    upsertChat(event.chat);
+    // The list preview is this frame. The message frame can still be behind it
+    // (an earlier fanout already read the stored reply). Paint that reply now.
+    if (applyPreviewToThread(event.chat.id)) paintChat(event.chat.id);
+    refreshChrome();
+    return;
+  }
+  if (event.type === "chat.created" && event.chat) {
+    upsertChat(event.chat);
+    refreshChrome();
+    return;
+  }
+  if (event.type === "chat.deleted") {
+    const chatId = event.chat_id;
+    removeChat(chatId);
+    if (state.activeChatId === chatId) {
+      toast("This chat was deleted");
+      if (location.hash !== "#/chats") location.hash = "#/chats";
+      else render();
+      return;
+    }
+    refreshChrome();
+    return;
+  }
+  if (event.type === "agent.updated" && event.agent) {
+    upsertAgent(event.agent);
+    refreshChrome();
+    if (viewKey === `agent-edit:${event.agent.id}`) view?.noteRemote?.();
+    return;
+  }
+  if (event.type === "agent.deleted") {
+    removeAgent(event.agent_id);
+    if (viewKey === `agent-edit:${event.agent_id}`) {
+      toast("This agent was deleted");
+      if (location.hash !== "#/agents") location.hash = "#/agents";
+      else render();
+      return;
+    }
+    refreshChrome();
+  }
+}
+
+async function refreshLists() {
+  const [me, chats, agents] = await Promise.all([api.me(), api.chats(), api.agents()]);
+  state.me = me;
+  if (me) {
+    state.deviceName = me.device_name || state.deviceName;
+    state.deviceId = me.device_id || state.deviceId;
+    if (me.features && typeof me.features === "object") {
+      state.features = { trading: Boolean(me.features.trading) };
+      for (const link of tabs.querySelectorAll('a[data-feature="trading"]')) {
+        link.hidden = !state.features.trading;
+      }
+    }
+    saveSession();
+  }
+  setChats(chats || []);
+  state.agents = Array.isArray(agents) ? agents : [];
+  if (state.activeChatId) {
+    const chat = chatById(state.activeChatId);
+    if (chat) markSeen(chat);
+  }
+}
+
+async function refreshAndPaint() {
+  try {
+    await refreshLists();
+  } catch (error) {
+    if (error.status === 401) return;
+    state.listError = error.detail || error.message || "Couldn't load";
+    state.loadedLists = true;
+  }
+  refreshChrome();
+}
+
+async function resyncChat(chatId) {
+  const known = new Set(
+    bucket(chatId).items.filter((item) => !String(item.id).startsWith("local:")).map((item) => item.id),
+  );
+  let before = null;
+  for (let page = 0; page < 5; page += 1) {
+    const response = await api.messages(chatId, before ? { before, limit: 50 } : { limit: 50 });
+    const messages = response?.messages || [];
+    mergePage(chatId, messages, { hasMore: !!response?.has_more, mode: before ? "older" : "latest" });
+    const overlap = !known.size || messages.some((item) => known.has(item.id));
+    if (overlap || !response?.has_more || !messages.length) break;
+    before = messages[0].id;
+    if (!before) break;
+  }
+}
+
+async function resync() {
+  try {
+    await refreshLists();
+    if (state.activeChatId) await resyncChat(state.activeChatId);
+  } catch (error) {
+    if (error.status === 401) return;
+    state.listError = error.detail || error.message || "Couldn't load";
+    state.loadedLists = true;
+  }
+  if (state.pausingPaint) return;
+  if (viewKey.startsWith("chat:") && view?.rebuild) view.rebuild({ stick: view.isNearBottom() });
+  else view?.update?.();
+}
+
+async function ensureChat(chatId) {
+  const box = bucket(chatId);
+  // A loaded thread is not refetched, so a preview that arrived while it was
+  // closed would stay missing until the socket said hello. Pull that page.
+  if (box.loading) return;
+  if (box.loaded && !threadNeedsPreview(chatId)) return;
+  box.loading = true;
+  try {
+    const response = await api.messages(chatId, { limit: 50 });
+    mergePage(chatId, response?.messages || [], { hasMore: !!response?.has_more, mode: "latest" });
+  } catch (error) {
+    if (error.status === 401) return;
+    box.loaded = true;
+    toast(error.detail || "Could not load messages");
+  } finally {
+    box.loading = false;
+  }
+  if (viewKey === `chat:${chatId}` && view?.rebuild) view.rebuild({ stick: true, pin: true });
+}
+
+async function onSend(payload) {
+  const chatId = state.activeChatId;
+  if (!chatId) return;
+  const text = typeof payload === "string" ? payload : (payload && payload.text) || "";
+  const files = typeof payload === "string" ? [] : (payload && payload.files) || [];
+  const attachments = typeof payload === "string" ? [] : (payload && payload.attachments) || [];
+  if (!text && !files.length) return;
+  const clientId = uuid();
+  addPending(chatId, text, clientId, attachments, files);
+  paintChat(chatId, { pin: true });
+  try {
+    const response = await api.send(chatId, text, clientId, files);
+    ackPending(chatId, clientId, response.message_id);
+    paintChat(chatId, { pin: true });
+  } catch (error) {
+    if (error.status === 401) return;
+    failPending(clientId, error.detail || error.message);
+    paintChat(chatId, { pin: true });
+  }
+}
+
+async function retry(message) {
+  retryPending(message);
+  paintChat(message.chat_id, { pin: true });
+  try {
+    const response = await api.send(message.chat_id, message.text, message.clientId, message.files || []);
+    ackPending(message.chat_id, message.clientId, response.message_id);
+    paintChat(message.chat_id, { pin: true });
+  } catch (error) {
+    if (error.status === 401) return;
+    failPending(message.clientId, error.detail || error.message);
+    paintChat(message.chat_id, { pin: true });
+  }
+}
+
+async function stopChat(chatId) {
+  try {
+    await api.stop(chatId);
+  } catch (error) {
+    if (error.status === 401) return;
+    toast(error.detail || (error.status === 501 ? "This server cannot stop a reply" : "Stop failed"));
+  }
+}
+
+async function loadOlder(chatId) {
+  const box = bucket(chatId);
+  if (!box.hasMore || box.loading) return;
+  const oldest = box.items.find((item) => !item.pending && !String(item.id).startsWith("local:"));
+  if (!oldest) return;
+  box.loading = true;
+  state.pausingPaint = true;
+  view?.setOlderLoading?.(true);
+  let added = 0;
+  try {
+    const beforeCount = box.items.length;
+    const response = await api.messages(chatId, { before: oldest.id, limit: 50 });
+    const messages = response?.messages || [];
+    if (!messages.length) box.hasMore = false;
+    mergePage(chatId, messages, { hasMore: !!response?.has_more, mode: "older" });
+    added = box.items.length - beforeCount;
+    if (!added) box.hasMore = false;
+    if (viewKey === `chat:${chatId}`) view?.rebuild?.({ anchor: true });
+  } catch (error) {
+    if (error.status !== 401) toast(error.detail || "Could not load earlier messages");
+  } finally {
+    box.loading = false;
+    state.pausingPaint = false;
+    view?.setOlderLoading?.(false);
+  }
+  if (added && bucket(chatId).hasMore && view?.nearTop?.()) loadOlder(chatId);
+}
+
+async function downloadFile(att) {
+  try {
+    const blob = await api.mediaBlob(att.url);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = att.name || "file";
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch (error) {
+    if (error.status !== 401) toast(error.detail || "Could not download");
+  }
+}
+
+async function paired(origin, code, name) {
+  state.serverUrl = origin;
+  state.signedOut = false;
+  saveSession();
+  const response = await api.pair(code, name);
+  state.token = response.token;
+  state.deviceId = response.device_id;
+  state.deviceName = name;
+  state.pairNotice = "";
+  saveSession();
+  startStream();
+  await refreshAndPaint();
+  if (location.hash !== "#/chats") location.hash = "#/chats";
+  else render();
+}
+
+async function saveServer(raw) {
+  const origin = normalizeServer(raw);
+  state.serverUrl = origin;
+  saveSession();
+  if (!state.token) return;
+  startStream();
+  await refreshAndPaint();
+}
+
+function unpair() {
+  state.signedOut = false;
+  signOut("Unpaired on this phone. Revoke the device from the desktop if you want that token dead.");
+}
+
+function render() {
+  const route = parseRoute();
+  if (route.name === "chat" || route.name === "room") {
+    state.activeChatId = route.id;
+    const chat = chatById(route.id);
+    if (chat) markSeen(chat);
+    document.title = chat && chat.title ? chat.title : "Waerhouse";
+  } else {
+    state.activeChatId = null;
+    document.title = "Waerhouse";
+  }
+  updateBanner();
+  updateTabs(route);
+  if (view && route.key === viewKey) {
+    view.update?.();
+    return;
+  }
+  if (view) view.destroy?.();
+  view = null;
+  viewKey = route.key;
+  viewRoot.replaceChildren();
+  if (route.name === "pair") {
+    view = mountPair(viewRoot, { onPair: paired });
+  } else if (route.name === "new-chat") {
+    view = mountNewChat(viewRoot, {
+      onBack() {
+        if (location.hash !== "#/chats") location.hash = "#/chats";
+      },
+      async onCreate(body) {
+        const created = await api.createChat(body);
+        if (created && created.chat) upsertChat(created.chat);
+        const id = created && created.chat && created.chat.id;
+        if (!id) throw new Error("The chat was not created");
+        location.hash = `#/chat/${encodeURIComponent(id)}`;
+      },
+    });
+  } else if (route.name === "agent-edit") {
+    view = mountAgentEditor(viewRoot, {
+      agentId: route.id,
+      onBack() {
+        if (location.hash !== "#/agents") location.hash = "#/agents";
+      },
+      async onLoad() {
+        const meta = await api.agentEditor();
+        const agent = route.id ? await api.agent(route.id) : null;
+        if (agent) upsertAgent(agent);
+        return { meta, agent };
+      },
+      async onSave(body) {
+        const saved = route.id ? await api.updateAgent(route.id, body) : await api.createAgent(body);
+        if (saved) upsertAgent(saved);
+        if (!route.id && saved && saved.id) {
+          location.hash = `#/agents/${encodeURIComponent(saved.id)}`;
+        }
+        return saved;
+      },
+    });
+  } else if (route.name === "agents") {
+    view = mountAgents(viewRoot, { onRefresh: refreshAndPaint });
+  } else if (route.name === "settings") {
+    view = mountSettings(viewRoot, { onSaveServer: saveServer, onUnpair: unpair });
+  } else if (route.name === "trading" && state.features.trading) {
+    const holder = { active: true, inner: null, render() { if (this.inner && this.inner.render) this.inner.render(); }, destroy() { this.active = false; if (this.inner && this.inner.destroy) this.inner.destroy(); } };
+    view = holder;
+    import("./trading.js").then(({ mountTrading }) => {
+      if (holder.active) holder.inner = mountTrading(viewRoot, { api });
+    }).catch(() => {});
+  } else if (route.name === "eche") {
+    view = mountEche(viewRoot, { api });
+  } else if (route.name === "room") {
+    view = mountRoom(viewRoot, {
+      chatId: route.id,
+      onBack() {
+        const next = `#/chat/${encodeURIComponent(route.id)}`;
+        if (location.hash !== next) location.hash = next;
+      },
+      onLoadSettings() {
+        return api.roomSettings(route.id);
+      },
+      async onSaveSettings(body) {
+        const saved = await api.saveRoomSettings(route.id, body);
+        refreshAndPaint();
+        return saved;
+      },
+      async onRename(title) {
+        const result = await api.renameChat(route.id, title);
+        if (result && result.chat) upsertChat(result.chat);
+        refreshChrome();
+        return result && result.chat;
+      },
+      async onAdd(agentId) {
+        const result = await api.addMember(route.id, agentId);
+        if (result && result.chat) upsertChat(result.chat);
+        refreshChrome();
+        return result && result.chat;
+      },
+      async onRemove(agentId) {
+        const result = await api.removeMember(route.id, agentId);
+        if (result && result.chat) upsertChat(result.chat);
+        refreshChrome();
+        return result && result.chat;
+      },
+    });
+  } else if (route.name === "chat") {
+    view = mountChat(viewRoot, {
+      chatId: route.id,
+      onSend,
+      onStop: () => stopChat(route.id),
+      onLoadOlder: () => loadOlder(route.id),
+      onRetry: retry,
+      onBack() {
+        if (location.hash !== "#/chats") location.hash = "#/chats";
+      },
+      async onDelete() {
+        await api.deleteChat(route.id);
+        removeChat(route.id);
+        if (location.hash !== "#/chats") location.hash = "#/chats";
+        else render();
+      },
+      onFile: downloadFile,
+      mediaBlob: (url) => api.mediaBlob(url),
+      loadToolRuns: (chatId) => api.toolRuns(chatId),
+      loadToolCalls: (chatId, runId) => api.toolCalls(chatId, runId),
+    });
+    ensureChat(route.id);
+  } else {
+    view = mountChats(viewRoot, { onRefresh: refreshAndPaint });
+  }
+}
+
+function bindKeyboard() {
+  const apply = () => {
+    const viewport = window.visualViewport;
+    const frame = keyboardFrame(
+      window.innerHeight,
+      viewport ? viewport.height : window.innerHeight,
+      viewport ? viewport.offsetTop : 0,
+    );
+    const root = document.documentElement;
+    if (frame.appHeight > 0) root.style.setProperty("--app-height", `${frame.appHeight}px`);
+    root.style.setProperty("--vv-top", `${frame.offset}px`);
+    root.style.setProperty("--kb", `${frame.kb}px`);
+    view?.stickIfPinned?.();
+    const active = document.activeElement;
+    if (active && active.closest && active.closest(".composer") && active.scrollIntoView) {
+      active.scrollIntoView({ block: "nearest" });
+    }
+  };
+  apply();
+  window.addEventListener("resize", apply);
+  document.addEventListener("focusin", (event) => {
+    const target = event.target;
+    if (target && target.closest && target.closest(".composer")) requestAnimationFrame(apply);
+  });
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  viewport.addEventListener("resize", apply);
+  viewport.addEventListener("scroll", apply);
+}
+
+function boot() {
+  bindKeyboard();
+  window.addEventListener("hashchange", render);
+  window.addEventListener("offline", () => {
+    if (state.token) setConnection("offline");
+  });
+  window.addEventListener("online", () => {
+    if (state.token) startStream();
+  });
+  if (!location.hash) location.replace(state.token ? "#/chats" : "#/pair");
+  render();
+  if (state.token) {
+    startStream();
+    refreshAndPaint();
+  }
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+  }
+}
+
+boot();

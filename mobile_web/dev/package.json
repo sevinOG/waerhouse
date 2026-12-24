@@ -1,0 +1,13 @@
+{
+  "name": "waerhouse-mobile-web-dev",
+  "private": true,
+  "type": "module",
+  "description": "Dev-only Playwright check for the Waerhouse phone client. The PWA itself has no build and no dependencies.",
+  "scripts": {
+    "test": "node test_pwa.mjs",
+    "test:wrap": "node test_wrap.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}

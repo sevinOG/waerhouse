@@ -1,0 +1,13 @@
+# Qt for Python (LGPL-3.0). Addons is only for QtMultimedia (in-chat video playback).
+PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
+requests==2.34.2
+keyring==25.7.0
+Pillow==13.0.0
+imageio-ffmpeg==0.8.1
+numpy>=1.26
+pytest==9.2.0
+pytest-qt==4.5.0
+# Phone server (Apache-2.0) and its QR codes (BSD-3-Clause). Both are permissive.
+aiohttp==3.13.2
+segno==1.6.6
