@@ -183,8 +183,13 @@ function attachPull(scroller, onRefresh) {
   });
 }
 
-function listHeader(title, action) {
+function listHeader(title, action, { backToMore = false } = {}) {
   const header = el("header", { class: "header" });
+  if (backToMore) {
+    const back = el("a", { class: "icon-btn", href: "#/more", "aria-label": "Back to More" });
+    back.innerHTML = icon("back");
+    header.append(back);
+  }
   const text = el("div", { class: "header-text" });
   text.append(el("p", { class: "eyebrow", text: "Waerhouse" }));
   text.append(el("h1", { text: title }));
@@ -496,13 +501,13 @@ async function fetchMedia(url) {
   return response.blob();
 }
 
-function mountScrollList(parent, title, mode, hooks, action) {
+function mountScrollList(parent, title, mode, hooks, action, opts = {}) {
   const screen = el("section", { class: "screen" });
   const scroller = el("div", { class: "scroller" });
   const list = el("div", { class: "list" });
   scroller.append(list);
   attachPull(scroller, hooks.onRefresh);
-  screen.append(listHeader(title, action), scroller);
+  screen.append(listHeader(title, action, opts), scroller);
   parent.append(screen);
   const update = () => {
     const top = scroller.scrollTop;
@@ -518,7 +523,7 @@ export function mountChats(parent, hooks) {
 }
 
 export function mountAgents(parent, hooks) {
-  return mountScrollList(parent, "Agents", "agents", hooks, headerLink("New agent", "#/agents/new"));
+  return mountScrollList(parent, "Agents", "agents", hooks, headerLink("New agent", "#/agents/new"), { backToMore: true });
 }
 
 export function mountSettings(parent, hooks) {
@@ -582,7 +587,7 @@ export function mountSettings(parent, hooks) {
   }
 
   screen.append(
-    listHeader("Settings"),
+    listHeader("Settings", null, { backToMore: true }),
     el("div", { class: "set-block" }, [el("div", { class: "set-label", text: "This phone" }), name, deviceId]),
     el("div", { class: "set-block" }, [el("div", { class: "set-label", text: "Connection" }), connection]),
     el("div", { class: "set-block" }, [el("div", { class: "set-label", text: "Server version" }), version]),
@@ -756,19 +761,66 @@ export function mountChat(parent, hooks) {
   room.addEventListener("click", () => {
     location.hash = `#/chat/${encodeURIComponent(id)}/room`;
   });
-  const remove = el("button", { type: "button", class: "icon-btn", "aria-label": "Delete chat" });
-  remove.innerHTML = icon("trash");
-  remove.hidden = true;
-  remove.addEventListener("click", () => {
+  // Delete lives inside the ... menu (away from Members and Tools) and still asks to confirm.
+  const more = el("button", { type: "button", class: "icon-btn chat-more", "aria-label": "Chat options", "aria-haspopup": "menu", "aria-expanded": "false" });
+  more.textContent = "⋯";
+  more.hidden = true;
+  let menuLayer = null;
+  const closeMenu = () => {
+    if (!menuLayer) return;
+    menuLayer.remove();
+    menuLayer = null;
+    more.setAttribute("aria-expanded", "false");
+    document.removeEventListener("keydown", menuKey, true);
+  };
+  const menuKey = (event) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      closeMenu();
+      more.focus();
+    }
+  };
+  const askDelete = () => {
     const chat = state.chats.find((item) => item.id === id);
     const name = chat && chat.title ? chat.title : "chat";
+    const room = chat && chat.kind === "room";
     confirmChoice({
-      title: "Delete chat",
-      message: `Delete chat ${name} and its messages?`,
-      confirmLabel: "Delete",
+      title: room ? "Delete room" : "Delete chat",
+      message: `Delete ${room ? "room" : "chat"} ${name} and its messages?`,
+      confirmLabel: room ? "Delete room" : "Delete chat",
       onConfirm: () => hooks.onDelete(),
     });
+  };
+  more.addEventListener("click", () => {
+    if (menuLayer) {
+      closeMenu();
+      return;
+    }
+    const chat = state.chats.find((item) => item.id === id);
+    const room = chat && chat.kind === "room";
+    menuLayer = el("div", { class: "chat-menu-layer" });
+    const menu = el("div", { class: "chat-menu", role: "menu", "aria-label": "Chat options" });
+    const del = el("button", { type: "button", class: "chat-menu-item danger", role: "menuitem" });
+    del.innerHTML = icon("trash");
+    del.append(el("span", { text: room ? "Delete room" : "Delete chat" }));
+    del.addEventListener("click", () => {
+      closeMenu();
+      askDelete();
+    });
+    menu.append(del);
+    const rect = more.getBoundingClientRect();
+    menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+    menu.style.right = `${Math.round(Math.max(8, window.innerWidth - rect.right))}px`;
+    menuLayer.append(menu);
+    menuLayer.addEventListener("click", (event) => {
+      if (event.target === menuLayer) closeMenu();
+    });
+    document.body.append(menuLayer);
+    document.addEventListener("keydown", menuKey, true);
+    more.setAttribute("aria-expanded", "true");
+    del.focus();
   });
+  const remove = more;
   const stop = el("button", { type: "button", class: "stop", text: "Stop" });
   stop.setAttribute("aria-label", "Stop reply");
   stop.hidden = true;
@@ -782,7 +834,7 @@ export function mountChat(parent, hooks) {
     title: "Tool calls (latest run)",
     load: hooks.loadToolCalls,
   }));
-  const header = el("header", { class: "chat-header" }, [back, heading, room, remove, liveTools, stop]);
+  const header = el("header", { class: "chat-header" }, [back, heading, room, liveTools, stop, more]);
   const live = el("div", { class: "sr", "aria-live": "polite" });
   const transcript = el("div", { class: "transcript" });
   const inner = el("div", { class: "transcript-inner" });
@@ -1097,6 +1149,7 @@ export function mountChat(parent, hooks) {
       older.textContent = loading ? "Loading earlier…" : "";
     },
     destroy() {
+      closeMenu();
       observer.disconnect();
       for (const item of staged) {
         if (item.preview) URL.revokeObjectURL(item.preview);

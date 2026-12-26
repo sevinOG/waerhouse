@@ -1139,6 +1139,8 @@ def _public(job: _Job) -> dict:
         row["started"] = job.started
     if job.phase:
         row["phase"] = job.phase
+    if job.enqueued:
+        row["waited_s"] = max(0.0, time.monotonic() - job.enqueued)  # Resources tab: time spent queued
     return row
 
 

@@ -379,8 +379,6 @@ def summary(snap: dict) -> tuple[str, str]:
     tip.extend(f"Outside process: {e['label']} pid {e['pid']}" for e in ext)
     if not bits:
         bits.append("Idle: no model loaded, nothing queued")
-    if snap.get("gpu_used_gb") is not None:
-        bits.append(f"VRAM {snap['gpu_used_gb']:g} GB used")
-        tip.append(f"GPU memory in use (whole system): {snap['gpu_used_gb']:g} GB")
+    # The VRAM-used readout moved to the Resources tab gauges.
     line = " · ".join(bits)
     return line, "\n".join(tip) or line

@@ -74,9 +74,10 @@ def main() -> None:
     report = {
         "left": tabs.cornerWidget(Qt.Corner.TopLeftCorner) is None,
         "right": (
-            tabs.cornerWidget(Qt.Corner.TopRightCorner) is not None
-            and tabs.cornerWidget(Qt.Corner.TopRightCorner).objectName() == "askHero"
-            and tabs.cornerWidget(Qt.Corner.TopRightCorner).text() == "Hero"
+            # redesign: the top tab bar is hidden and Hero sits in the left side menu
+            window.ask_hero.parentWidget() is window.nav_rail
+            and window.ask_hero.objectName() == "askHero"
+            and window.ask_hero.text() == "Hero"
         ),
         "outside": outside,
         "dm": window.main_card_dm.visibleRegion() == QRegion(window.main_card_dm.rect()),

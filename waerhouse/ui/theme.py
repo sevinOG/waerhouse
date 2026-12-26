@@ -9,20 +9,20 @@ APP_NAME = "Waerhouse"
 APP_VERSION = "1.0.0"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 
-BG = "#0f1117"
-BG_ALT = "#12151d"
-BG_ELEVATED = "#161922"
-BG_INPUT = "#0c0e14"
-BORDER = "#262b38"
-BORDER_LIGHT = "#323848"
-BORDER_FOCUS = "#7c6df2"
+BG = "#0b0d13"
+BG_ALT = "#0e1018"
+BG_ELEVATED = "#1b1826"
+BG_INPUT = "#0d0c14"
+BORDER = "#28263b"
+BORDER_LIGHT = "#35324a"
+BORDER_FOCUS = "#8b5cf6"
 TEXT = "#E4E4EA"
 TEXT_MUTED = "#85869A"
 TEXT_DIM = "#5F6070"
 TEXT_BRIGHT = "#F4F4F8"
-ACCENT = "#7c6df2"
-ACCENT_HOVER = "#6b5ce0"
-ACCENT_SOFT = "#a99ff7"
+ACCENT = "#8b5cf6"
+ACCENT_HOVER = "#7c4fe0"
+ACCENT_SOFT = "#b4a4fa"
 DANGER = "#2A181C"
 DANGER_BORDER = "#5A2836"
 DANGER_TEXT = "#E0B0B8"
@@ -97,6 +97,37 @@ QPushButton#primary {{
 }}
 QPushButton#primary:hover {{
     background-color: {ACCENT_HOVER};
+}}
+QPushButton#echeRun {{
+    background-color: #1f7a4d;
+    border-color: #2f9d67;
+    color: #f2fff8;
+    font-weight: 600;
+}}
+QPushButton#echeRun:hover {{
+    background-color: #26925d;
+}}
+QPushButton#echeRun:disabled {{
+    background-color: {BG_ELEVATED};
+    color: {TEXT_DIM};
+    border-color: {BORDER};
+}}
+QPushButton#echeStop {{
+    background-color: transparent;
+    border-color: {DANGER_BORDER};
+    color: {DANGER_TEXT};
+}}
+QPushButton#echeStop:hover {{
+    background-color: {DANGER};
+}}
+QFrame#echeDangerZone {{
+    background-color: {DANGER};
+    border: 1px solid {DANGER_BORDER};
+    border-radius: 10px;
+}}
+QLabel#echeDangerTitle {{
+    color: {DANGER_TEXT};
+    font-weight: 700;
 }}
 QPushButton#danger {{
     background-color: {DANGER};
@@ -176,6 +207,121 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
 }}
 QSplitter::handle {{
     background-color: {BORDER};
+}}
+QTabWidget::pane {{
+    border: none;
+    background: {BG};
+}}
+QTabBar#subTabs::tab {{
+    background: transparent;
+    color: {TEXT_MUTED};
+    padding: 5px 14px;
+    margin: 6px 2px 6px 0px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+}}
+QTabBar#subTabs::tab:hover {{
+    color: {TEXT};
+    background: {BG_ELEVATED};
+}}
+QTabBar#subTabs::tab:selected {{
+    color: {TEXT_BRIGHT};
+    background: {BG_ELEVATED};
+    border: 1px solid {ACCENT};
+    border-bottom: 1px solid {ACCENT};
+}}
+QFrame#navRail {{
+    background-color: #090a10;
+    border-right: 1px solid {BORDER};
+}}
+QLabel#navKicker {{
+    color: {TEXT_DIM};
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.6px;
+    padding-left: 10px;
+}}
+QPushButton#navItem {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0px;
+    text-align: left;
+}}
+QPushButton#navItem:hover {{
+    background-color: {BG_ELEVATED};
+}}
+QPushButton#navItem:checked {{
+    background-color: #221b38;
+    border: 1px solid #3b2f63;
+}}
+QPushButton#navItem QLabel {{
+    background: transparent;
+    color: {TEXT_MUTED};
+    font-size: 13px;
+}}
+QPushButton#navItem:checked QLabel#navLabel {{
+    color: {TEXT_BRIGHT};
+    font-weight: 600;
+}}
+QLabel#navBadge {{
+    color: {TEXT_MUTED};
+    background-color: {BG_INPUT};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 0px 6px;
+    font-size: 10px;
+}}
+QLabel#navBadge[tone="ok"] {{
+    color: #6ee7b7;
+    border-color: #1f5c45;
+}}
+QLabel#navBadge[tone="bad"] {{
+    color: #fda4af;
+    border-color: #6b2636;
+}}
+QFrame#runtimeStatusCard {{
+    background-color: {BG_ELEVATED};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+}}
+QLabel#runtimeCardTitle {{
+    color: {TEXT_DIM};
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+}}
+QLabel#runtimeCardState {{
+    color: {TEXT_MUTED};
+    font-size: 11px;
+}}
+QLabel#runtimeCardState[ready="true"] {{
+    color: #6ee7b7;
+}}
+QLabel#runtimeCardKey {{
+    color: {TEXT_MUTED};
+    font-size: 11px;
+}}
+QLabel#runtimeCardValue {{
+    color: {TEXT};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QProgressBar#runtimeCardBar {{
+    background-color: {BG_INPUT};
+    border: none;
+    border-radius: 2px;
+}}
+QProgressBar#runtimeCardBar::chunk {{
+    background-color: {ACCENT};
+    border-radius: 2px;
+}}
+QPushButton#askHero {{
+    margin-bottom: 8px;
+}}
+QStatusBar#noticeBar {{
+    background: {BG_ALT};
+    border-top: 1px solid {BORDER};
 }}
 QTabWidget#mainTabs::pane {{
     border: none;

@@ -164,6 +164,9 @@ class ServerFlags:
     no_webui: bool = False
     no_mmap: bool = False      # older builds: --no-mmap
     load_mode: bool = False    # newer builds (b12628+): --load-mode none replaced --no-mmap
+    n_cpu_moe: bool = False    # --n-cpu-moe N: keep N MoE layers' experts on CPU
+    cpu_moe: bool = False      # --cpu-moe: keep all MoE experts on CPU
+    override_tensor: bool = False  # -ot / --override-tensor: regex tensor buffer overrides
 
 
 def mmap_off_args(flags) -> list[str]:
@@ -175,6 +178,36 @@ def mmap_off_args(flags) -> list[str]:
         return ["--no-mmap"]
     if getattr(flags, "load_mode", False):
         return ["--load-mode", "none"]
+    return []
+
+def moe_offload_args(plan, flags: ServerFlags) -> list[str]:
+    """llama-server flags to keep MoE expert FFN tensors on CPU while attention/shared stay on GPU.
+
+    Uses --n-cpu-moe / --cpu-moe when the probed binary supports them, and falls back to
+    -ot regex overrides on builds where --n-cpu-moe is absent. Returns [] when no offload
+    is needed or the binary supports neither flag.
+    """
+    if plan is None:
+        return []
+    n_cpu = int(getattr(plan, "n_cpu_moe", 0) or 0)
+    if n_cpu <= 0:
+        return []
+    all_cpu = bool(getattr(plan, "all_experts_cpu", False))
+    if all_cpu:
+        if getattr(flags, "cpu_moe", False):
+            return ["--cpu-moe"]
+        if getattr(flags, "override_tensor", False):
+            return ["-ot", "ffn_.*_exps=CPU"]
+        if getattr(flags, "n_cpu_moe", False):
+            return ["--n-cpu-moe", str(n_cpu)]
+        return []
+    if getattr(flags, "n_cpu_moe", False):
+        return ["--n-cpu-moe", str(n_cpu)]
+    if getattr(flags, "override_tensor", False):
+        info = getattr(plan, "info", None)
+        leading = max(0, int(getattr(info, "leading_dense_blocks", 0) or 0))
+        layers = "|".join(str(idx) for idx in range(leading, leading + n_cpu))
+        return ["-ot", f"blk\\.({layers})\\.ffn_.*_exps=CPU"]
     return []
 
 
@@ -252,6 +285,9 @@ def _parse_help(text: str) -> ServerFlags:
         no_webui="--no-webui" in low,
         no_mmap=bool(re.search(r"--no-mmap\b", low)),
         load_mode=bool(re.search(r"--load-mode\b", low)),
+        n_cpu_moe=bool(re.search(r"--n-cpu-moe\b", low)),
+        cpu_moe=bool(re.search(r"--cpu-moe\b", low)),
+        override_tensor=bool(re.search(r"(?:^|[\s,])(-ot|--override-tensor)\b", low)),
     )
 
 
@@ -271,7 +307,7 @@ def no_mmap(ngl) -> bool:
 
 def launch_args(launch, cfg: RuntimeConfig, flags: ServerFlags, *, port: int, ctx: int | None = None,
                 ngl: int = 99, parallel: int = 1, fa_override: str | None = None,
-                kv_override: str | None = None) -> list[str]:
+                kv_override: str | None = None, moe_plan=None) -> list[str]:
     """argv after the executable. Never includes an API key.
 
     `-ctv` other than f16 is sent only when flash attention is actually turned on.
@@ -312,6 +348,8 @@ def launch_args(launch, cfg: RuntimeConfig, flags: ServerFlags, *, port: int, ct
         args += ["-ctv", kv_sent]
     if flags.no_webui:
         args.append("--no-webui")
+    if moe_plan is not None:
+        args += moe_offload_args(moe_plan, flags)
     return args
 
 

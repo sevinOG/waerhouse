@@ -29,7 +29,7 @@ build-backend = "setuptools.build_meta"
 include = ["waerhouse*"]
 
 [tool.setuptools.package-data]
-waerhouse = ["assets/*", "localgen/lipsync/*.png", "localgen/lipsync/*.npz", "localgen/lipsync/*.txt", "eche/pin.json", "eche/runtime/*.py"]
+waerhouse = ["assets/*", "localgen/lipsync/*.png", "localgen/lipsync/*.npz", "localgen/lipsync/*.txt", "eche/pin.json", "eche/runtime/*.py", "schedule_client/js/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

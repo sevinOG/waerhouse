@@ -154,3 +154,17 @@ def test_audio_and_gen_panels_have_trimmed_download_buttons(qtbot, monkeypatch):
     qtbot.addWidget(gen)
     assert hasattr(gen, "download_image")
     assert not hasattr(gen, "download_video")
+
+
+def test_trading_enabled_survives_store_normalization(tmp_path, monkeypatch):
+    from waerhouse.store import Store
+
+    monkeypatch.delenv("WAERHOUSE_PUBLIC_BUILD", raising=False)
+    monkeypatch.delenv("WAERHOUSE_ENABLE_TRADING", raising=False)
+    store = Store(tmp_path)
+    store.save_settings({"trading_enabled": True})
+    loaded = store.settings()
+    if features.trading_package_present():
+        assert loaded["features"]["trading"] is True
+        assert features.trading_enabled(loaded) is True
+        assert features.trading_enabled({"trading_enabled": True, "features": {"trading": False}}) is True

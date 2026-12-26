@@ -5,6 +5,8 @@ import { mountAgentEditor, mountNewChat, mountRoom } from "./manage.js";
 import { dropBlobs, mountAgents, mountChat, mountChats, mountPair, mountSettings, toast } from "./screens.js";
 import { connectStream } from "./stream.js";
 import { mountEche } from "./eche.js";
+import { mountResources } from "./resources.js";
+import { mountStatusStrip } from "./status.js";
 import {
   state,
   loadSession,
@@ -38,9 +40,10 @@ const app = document.getElementById("app");
 const banner = el("div", { class: "banner", role: "status" });
 banner.setAttribute("aria-live", "polite");
 const viewRoot = el("div", { class: "view" });
+const statusStrip = mountStatusStrip({ api: { resources: () => api.resources(), queue: () => api.queue() }, isSignedIn: () => Boolean(state.token) });
 const tabs = buildTabs();
 const toastNode = el("div", { id: "toast", role: "status" });
-app.append(banner, viewRoot, tabs, toastNode);
+app.append(banner, statusStrip.node, viewRoot, tabs, toastNode);
 
 let view = null;
 let viewKey = "";
@@ -58,19 +61,22 @@ const api = createApi({
 
 function buildTabs() {
   const nav = el("nav", { class: "tabs", "aria-label": "Primary" });
+  // 5-slot bottom bar: Chats | Resources | Eche | Trading | More (Agents + Settings live under More).
+  // Trading only exists when the server enables it; without it the bar has 4 slots.
   for (const [href, name, label] of [
     ["#/chats", "chats", "Chats"],
-    ["#/agents", "agents", "Agents"],
-    ["#/trading", "trading", "Trading"],
+    ["#/resources", "resources", "Resources"],
     ["#/eche", "eche", "Eche"],
-    ["#/settings", "settings", "Settings"],
+    ["#/trading", "trading", "Trading"],
+    ["#/more", "more", "More"],
   ]) {
     const link = el("a", { href });
     if (name === "trading") {
       link.dataset.feature = "trading";
       link.hidden = !state.features.trading;
     }
-    link.innerHTML = icon(name);
+    if (name === "more") link.append(el("span", { class: "tab-more-glyph", "aria-hidden": "true", text: "\u22ef" }));
+    else link.innerHTML = icon(name);
     link.append(el("span", { text: label }));
     nav.append(link);
   }
@@ -99,6 +105,8 @@ function parseRoute() {
   if (head === "settings") return { name: "settings", key: "settings" };
   if (head === "trading" && state.features.trading) return { name: "trading", key: "trading" };
   if (head === "eche") return { name: "eche", key: "eche" };
+  if (head === "resources") return { name: "resources", key: "resources" };
+  if (head === "more") return { name: "more", key: "more" };
   return { name: "chats", key: "chats" };
 }
 
@@ -135,7 +143,9 @@ function setConnection(status) {
 function updateTabs(route) {
   const hidden = route.name === "pair" || route.name === "chat" || route.name === "new-chat" || route.name === "agent-edit" || route.name === "room";
   tabs.hidden = hidden;
-  const current = route.name === "agents" ? "#/agents" : route.name === "settings" ? "#/settings" : route.name === "trading" ? "#/trading" : route.name === "eche" ? "#/eche" : "#/chats";
+  const underMore = route.name === "agents" || route.name === "settings" || route.name === "more";
+  const current = underMore ? "#/more" : route.name === "trading" ? "#/trading" : route.name === "eche" ? "#/eche" : route.name === "resources" ? "#/resources" : "#/chats";
+  statusStrip.update(Boolean(state.token) && !hidden);
   for (const link of tabs.querySelectorAll("a")) {
     if (!hidden && link.getAttribute("href") === current) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -531,6 +541,9 @@ function render() {
       onBack() {
         if (location.hash !== "#/agents") location.hash = "#/agents";
       },
+      onLoadModels(providerId, agentId) {
+        return api.providerModels(providerId, agentId);
+      },
       async onLoad() {
         const meta = await api.agentEditor();
         const agent = route.id ? await api.agent(route.id) : null;
@@ -558,6 +571,10 @@ function render() {
     }).catch(() => {});
   } else if (route.name === "eche") {
     view = mountEche(viewRoot, { api });
+  } else if (route.name === "resources") {
+    view = mountResources(viewRoot, { api });
+  } else if (route.name === "more") {
+    view = mountMore(viewRoot);
   } else if (route.name === "room") {
     view = mountRoom(viewRoot, {
       chatId: route.id,
@@ -670,3 +687,25 @@ function boot() {
 }
 
 boot();
+
+// "More" holds the tabs that no longer fit the 5-slot bottom bar: Agents and Settings.
+function mountMore(parent) {
+  const screen = el("section", { class: "screen more" });
+  const header = el("header", { class: "header" }, [
+    el("div", { class: "header-text" }, [el("p", { class: "eyebrow", text: "Waerhouse" }), el("h1", { text: "More" })]),
+  ]);
+  const list = el("div", { class: "more-list" });
+  for (const [href, name, label, detail] of [
+    ["#/agents", "agents", "Agents", "Your agents, their models and status"],
+    ["#/settings", "settings", "Settings", "This phone, server and pairing"],
+  ]) {
+    const link = el("a", { class: "more-row", href });
+    const ic = el("span", { class: "more-icon", "aria-hidden": "true" });
+    ic.innerHTML = icon(name);
+    link.append(ic, el("span", { class: "more-copy" }, [el("strong", { text: label }), el("span", { text: detail })]), el("span", { class: "more-chevron", "aria-hidden": "true", text: "\u203a" }));
+    list.append(link);
+  }
+  screen.append(header, list);
+  parent.append(screen);
+  return { destroy() {} };
+}

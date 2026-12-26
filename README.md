@@ -117,6 +117,10 @@ The llama.cpp runtime works like Ollama. No model is loaded when Waerhouse start
 
 Eche and Waerhouse queue local GPU work separately; heavy use of both at once can contend.
 
+## Scheduling client
+
+`waerhouse/schedule_client/` is the reusable Phase 1 client for Eche and a future Trade app. It follows `docs/SCHEDULER_PROTOCOL.md` on branch `wh-sched-contract` (HTTP + SSE, Bearer auth, leases and heartbeats). The earlier sketch used signed `{type, sig}` messages; those differences are listed in `waerhouse/schedule_client/README.md`. Transport stays pluggable: HTTP+SSE is the default, and an HMAC-signed file transport is included. The library does not change the broker. Tests use a fake server only.
+
 ## Local runtime
 
 llama-server is built in. It is not a provider you add. One process owns the GPU. Waerhouse and Eche share one loopback address, 127.0.0.1 on port 8090 unless you change it. On AMD, a Vulkan build is preferred. The Models tab lists GGUF files in the models folder, in `~/models`, and, if you turn it on, Ollama models as read-only names. Copy makes a new file in the models folder. Nothing is moved or deleted.

@@ -451,3 +451,261 @@ def _header_num(header: dict, arch: str, leaf: str) -> float:
             except (TypeError, ValueError):
                 return 0.0
     return 0.0
+
+_SHARD_RE = re.compile(r"^(?P<stem>.+)-(?P<index>\d{5})-of-(?P<count>\d{5})\.gguf$", re.IGNORECASE)
+_KV_BYTES_EXACT = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}
+_COMPUTE_ALLOWANCE = 512 * 1024 * 1024  # 0.5 GiB, matches gpu_resident.COMPUTE_ALLOWANCE
+_DEFAULT_EXPERT_SHARE = 0.85
+_DEFAULT_VOCAB = 150_000
+
+
+def gguf_shards(path: str | Path) -> list[Path]:
+    """All shard paths for a split GGUF (name-00001-of-00002.gguf), or [path] for a single file."""
+    p = Path(path)
+    hit = _SHARD_RE.match(p.name)
+    if not hit:
+        return [p]
+    count = int(hit.group("count"))
+    if count < 1 or count > 999:
+        return [p]
+    stem = hit.group("stem")
+    return [p.with_name(f"{stem}-{idx:05d}-of-{count:05d}.gguf") for idx in range(1, count + 1)]
+
+
+def gguf_total_bytes(path: str | Path) -> int:
+    """Total weight bytes across every shard of a GGUF. Returns 0 when unreadable."""
+    shards = gguf_shards(path)
+    total = 0
+    for shard in shards:
+        try:
+            total += shard.stat().st_size
+        except OSError:
+            if len(shards) == 1:
+                return 0
+    if total > 0:
+        return total
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
+
+
+@dataclass(frozen=True)
+class MoeInfo:
+    arch: str
+    expert_count: int
+    expert_used_count: int
+    block_count: int
+    leading_dense_blocks: int
+    moe_layers: int
+    expert_share: float
+
+
+@dataclass(frozen=True)
+class MoeOffloadPlan:
+    info: MoeInfo
+    weights_bytes: int
+    mmproj_bytes: int
+    kv_bytes: int
+    compute_bytes: int
+    full_gpu_bytes: int
+    budget_bytes: int
+    n_cpu_moe: int
+    all_experts_cpu: bool
+    offloaded_bytes: int
+    estimated_gpu_bytes: int
+
+    @property
+    def gpu_moe_layers(self) -> int:
+        if self.all_experts_cpu or self.info.moe_layers <= 0:
+            return 0
+        return max(0, self.info.moe_layers - self.n_cpu_moe)
+
+
+def _find_expert_count(header: dict, arch: str) -> int:
+    val = int(_header_num(header, arch, "expert_count"))
+    if val > 0:
+        return val
+    for key, raw in header.items():
+        if isinstance(key, str) and key.endswith(".expert_count"):
+            try:
+                num = int(float(raw))
+                if num > 0:
+                    return num
+            except (TypeError, ValueError):
+                continue
+    return 0
+
+
+def _estimate_expert_share(header: dict, arch: str, *, expert_count: int, block_count: int,
+                           leading_dense: int, moe_layers: int) -> float:
+    """Fraction of weight bytes belonging to MoE expert FFN tensors, estimated from GGUF dimensions."""
+    if moe_layers <= 0 or expert_count <= 0:
+        return _DEFAULT_EXPERT_SHARE
+    n_embd = _header_num(header, arch, "embedding_length")
+    ffn_exp = _header_num(header, arch, "expert_feed_forward_length")
+    ffn_dense = _header_num(header, arch, "feed_forward_length")
+    if ffn_exp <= 0:
+        ffn_exp = ffn_dense
+    if n_embd <= 0 or ffn_exp <= 0:
+        return _DEFAULT_EXPERT_SHARE
+    n_head = _header_num(header, arch, "attention.head_count")
+    n_kv = _header_num(header, arch, "attention.head_count_kv") or n_head
+    key_len = _header_num(header, arch, "attention.key_length")
+    head_dim = key_len if key_len > 0 else ((n_embd / n_head) if n_head > 0 else 0.0)
+    attn_per_layer = 2.0 * n_embd * (n_head + n_kv) * head_dim if head_dim > 0 else 4.0 * n_embd * n_embd
+    n_shared = _header_num(header, arch, "expert_shared_count")
+    ffn_shared = _header_num(header, arch, "expert_shared_feed_forward_length")
+    shared_per_layer = (3.0 * n_embd * ffn_shared * max(1.0, n_shared)) if ffn_shared > 0 else 0.0
+    router_per_layer = n_embd * expert_count
+    expert_params = moe_layers * (3.0 * n_embd * ffn_exp * expert_count)
+    dense_ffn = ffn_dense if ffn_dense > 0 else ffn_exp
+    non_expert_layers = (
+        block_count * attn_per_layer
+        + moe_layers * (shared_per_layer + router_per_layer)
+        + leading_dense * (3.0 * n_embd * dense_ffn)
+    )
+    vocab = _header_num(header, arch, "vocab_size") or float(_DEFAULT_VOCAB)
+    emb_params = 2.0 * vocab * n_embd
+    total = expert_params + non_expert_layers + emb_params
+    if total <= 0:
+        return _DEFAULT_EXPERT_SHARE
+    share = expert_params / total
+    return max(0.50, min(0.95, share))
+
+
+def moe_info(header: dict | None) -> MoeInfo | None:
+    """Return MoE metadata from a GGUF header when *.expert_count > 0, else None (dense model)."""
+    if not isinstance(header, dict) or not header:
+        return None
+    arch = str(header.get("general.architecture") or "")
+    expert_count = _find_expert_count(header, arch)
+    if expert_count <= 0:
+        return None
+    expert_used = int(_header_num(header, arch, "expert_used_count"))
+    block_count = max(0, int(_header_num(header, arch, "block_count")))
+    leading_dense = max(0, int(_header_num(header, arch, "leading_dense_block_count")))
+    if block_count > 0 and leading_dense >= block_count:
+        leading_dense = 0
+    moe_layers = max(0, block_count - leading_dense)
+    share = _estimate_expert_share(
+        header, arch, expert_count=expert_count, block_count=block_count,
+        leading_dense=leading_dense, moe_layers=moe_layers,
+    )
+    return MoeInfo(
+        arch=arch,
+        expert_count=expert_count,
+        expert_used_count=expert_used,
+        block_count=block_count,
+        leading_dense_blocks=leading_dense,
+        moe_layers=moe_layers,
+        expert_share=share,
+    )
+
+
+def _estimate_kv_bytes(header: dict, weights_bytes: int, ctx: int, kv_type: str) -> int:
+    arch = str(header.get("general.architecture") or "")
+    blocks = _header_num(header, arch, "block_count")
+    n_kv = _header_num(header, arch, "attention.head_count_kv")
+    n_embd = _header_num(header, arch, "embedding_length")
+    n_head = _header_num(header, arch, "attention.head_count")
+    key_len = _header_num(header, arch, "attention.key_length")
+    val_len = _header_num(header, arch, "attention.value_length")
+    if key_len > 0 and val_len > 0:
+        kv_dim = (key_len + val_len) / 2.0
+    elif key_len > 0:
+        kv_dim = key_len
+    elif n_head > 0:
+        kv_dim = n_embd / n_head
+    else:
+        kv_dim = 0.0
+    each = _KV_BYTES_EXACT.get(str(kv_type or "").strip().lower(), 1.0)
+    if blocks > 0 and n_kv > 0 and kv_dim > 0 and int(ctx) > 0:
+        return int(2.0 * blocks * n_kv * kv_dim * int(ctx) * each)
+    return int(weights_bytes * 0.12)
+
+
+def plan_moe_offload(
+    gguf: str | Path,
+    *,
+    mmproj: str | Path = "",
+    ctx: int = 16384,
+    kv_type: str = "q8_0",
+    budget_bytes: int = 0,
+    ngl: int = 99,
+    header: dict | None = None,
+    weights_bytes: int | None = None,
+    mmproj_bytes: int | None = None,
+) -> MoeOffloadPlan | None:
+    """Compute how many MoE layers' experts to keep on CPU so attention/shared/KV fit in budget_bytes.
+
+    Returns None for dense models, CPU-only launches (ngl <= 0), invalid budgets, or unreadable files.
+    When an MoE model already fits in budget_bytes, returns a plan with n_cpu_moe == 0.
+    """
+    try:
+        if int(ngl) <= 0 or int(budget_bytes) <= 0:
+            return None
+    except (TypeError, ValueError):
+        return None
+    hdr = header if header is not None else read_header(gguf)
+    info = moe_info(hdr)
+    if info is None:
+        return None
+    w_bytes = int(weights_bytes) if weights_bytes is not None else gguf_total_bytes(gguf)
+    if w_bytes <= 0:
+        return None
+    if mmproj_bytes is not None:
+        m_bytes = max(0, int(mmproj_bytes))
+    elif mmproj:
+        try:
+            m_bytes = Path(mmproj).stat().st_size
+        except OSError:
+            m_bytes = 0
+    else:
+        m_bytes = 0
+    kv_bytes = _estimate_kv_bytes(hdr or {}, w_bytes, int(ctx), kv_type)
+    compute_bytes = _COMPUTE_ALLOWANCE
+    full_gpu = w_bytes + kv_bytes + m_bytes + compute_bytes
+    budget = int(budget_bytes)
+    if full_gpu <= budget:
+        return MoeOffloadPlan(
+            info=info,
+            weights_bytes=w_bytes,
+            mmproj_bytes=m_bytes,
+            kv_bytes=kv_bytes,
+            compute_bytes=compute_bytes,
+            full_gpu_bytes=full_gpu,
+            budget_bytes=budget,
+            n_cpu_moe=0,
+            all_experts_cpu=False,
+            offloaded_bytes=0,
+            estimated_gpu_bytes=full_gpu,
+        )
+    expert_total = int(w_bytes * info.expert_share)
+    if info.moe_layers > 0 and expert_total > 0:
+        import math
+
+        per_layer = expert_total / float(info.moe_layers)
+        excess = full_gpu - budget
+        n_cpu = min(info.moe_layers, max(1, int(math.ceil(excess / per_layer))))
+        all_cpu = n_cpu >= info.moe_layers
+        offloaded = expert_total if all_cpu else int(min(expert_total, round(n_cpu * per_layer)))
+    else:
+        # Missing block_count in header: fall back to putting all MoE experts on CPU.
+        n_cpu = 999
+        all_cpu = True
+        offloaded = expert_total
+    est_gpu = max(0, full_gpu - offloaded)
+    return MoeOffloadPlan(
+        info=info,
+        weights_bytes=w_bytes,
+        mmproj_bytes=m_bytes,
+        kv_bytes=kv_bytes,
+        compute_bytes=compute_bytes,
+        full_gpu_bytes=full_gpu,
+        budget_bytes=budget,
+        n_cpu_moe=n_cpu,
+        all_experts_cpu=all_cpu,
+        offloaded_bytes=offloaded,
+        estimated_gpu_bytes=est_gpu,
+    )

@@ -1260,7 +1260,7 @@ def test_pin_ignores_bytecode_and_the_committed_pin_has_none(tmp_path):
     assert all("__pycache__" not in key and not key.endswith((".pyc", ".pyo")) for key in hashes)
     eche_install.verify_tree(root, hashes)
     pin = json.loads((Path(__file__).resolve().parents[1] / "waerhouse" / "eche" / "pin.json").read_text(encoding="utf-8"))
-    assert pin["commit"] == "4e1d580ccd31c3fff854cbb6b4c9878a0feb6756"
+    assert pin["commit"] == "7f3e574a9a1f35d077c0bea054232b7dab49b75f"
     assert all("__pycache__" not in key and ".pyc" not in key and not key.endswith(".pyo") for key in pin["files_sha256"])
 
 

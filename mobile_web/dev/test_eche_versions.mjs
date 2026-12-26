@@ -34,6 +34,8 @@ try {
   await page.getByRole("button", { name: "Pair this phone" }).click();
   await page.getByRole("link", { name: "New chat" }).waitFor();
   await page.goto(base + "/#/eche");
+  // Versions sit in a collapsed "Version & rollback" card since the phone redesign; open it first.
+  await page.locator(".eche-ver-summary").click();
   const picker = page.locator("#eche-ver-select");
   const pickBtn = page.locator("#eche-ver-select .menu-select-btn");
   await picker.waitFor();

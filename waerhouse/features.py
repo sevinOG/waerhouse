@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+from pathlib import Path
 from typing import Mapping
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -25,6 +26,7 @@ PUBLIC_EXPORT_DROP_FILES: tuple[str, ...] = (
     "mobile_web/js/trading.js",
     "tests/test_trading.py",
     "tests/test_ai_picker.py",
+    "tests/test_research_shadows.py",
     "tests/fixtures/trading/",
     "waerhouse/runtime/download.py",
     "waerhouse/runtime/gguf_tool.py",
@@ -59,9 +61,19 @@ def is_public_build() -> bool:
 
 def _module_present(name: str) -> bool:
     try:
-        return importlib.util.find_spec(name) is not None
+        spec = importlib.util.find_spec(name)
     except (ImportError, ValueError):
         return False
+    if spec is None:
+        return False
+    pkg_root = Path(__file__).resolve().parent
+    origin = getattr(spec, "origin", None)
+    if origin:
+        try:
+            Path(origin).resolve().relative_to(pkg_root)
+        except ValueError:
+            return False
+    return True
 
 
 def trading_package_present() -> bool:
@@ -83,10 +95,12 @@ def trading_enabled(settings: Mapping | None = None) -> bool:
         return explicit
     if isinstance(settings, Mapping):
         feats = settings.get("features")
-        if isinstance(feats, Mapping) and "trading" in feats:
-            return bool(feats.get("trading"))
+        if isinstance(feats, Mapping) and bool(feats.get("trading")):
+            return True
         if bool(settings.get("trading_enabled")):
             return True
+        if isinstance(feats, Mapping) and "trading" in feats:
+            return bool(feats.get("trading"))
     return False
 
 

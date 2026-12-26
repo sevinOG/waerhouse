@@ -6,6 +6,8 @@ The owner is matched by Discord user id. Bots and webhooks are ignored. Fenced t
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import hashlib
 import hmac
 import inspect
@@ -28,6 +30,15 @@ RATE = "Eche is rate limited. Try again later."
 NOTHING_NEW = "Nothing new to answer."
 _POSTS = {"dir": None}
 _CLOCK = {"now": None}
+_MONO = {"now": None}
+WAIT_EDIT_EVERY_S = 5.0
+_WAIT_POST_TIMEOUT_S = 5.0
+_HOSTED_HINT: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "waerhouse_hosted_channel_hint", default=None,
+)
+_WAIT_NOTICES: dict[str, "_WaitNotice"] = {}
+_CLOSED_WAIT_JOBS: set[str] = set()
+_SCHED_HOOKED = {"on": False}
 
 
 def default_home() -> Path:
@@ -134,6 +145,11 @@ def _log_change(old: str, new: str) -> None:
 def _now() -> float:
     clock = _CLOCK["now"]
     return float(clock()) if clock is not None else time.time()
+
+
+def _mono() -> float:
+    clock = _MONO["now"]
+    return float(clock()) if clock is not None else time.monotonic()
 
 
 def owner_skip_reason(message, owner_uid: str) -> str:
@@ -363,6 +379,16 @@ def request_username(request) -> str:
     return name or "owner"
 
 
+async def _resolve_discord_channel(bot, channel_id: str):
+    """The Discord channel named by a snowflake. Same lookup send_discord_reply uses."""
+    if bot is None or not channel_id:
+        return None
+    channel = bot.get_channel(int(channel_id)) if hasattr(bot, "get_channel") else None
+    if channel is None and hasattr(bot, "fetch_channel"):
+        channel = await _awaited(bot.fetch_channel(int(channel_id)))
+    return channel
+
+
 async def send_discord_reply(bot, request: dict, text: str) -> None:
     """Send Eche's reply back to the Discord channel that started the turn. The text is not logged."""
     import sys
@@ -373,9 +399,7 @@ async def send_discord_reply(bot, request: dict, text: str) -> None:
         return
     payload = body if len(body) <= 2000 else body[:1997] + "..."
     try:
-        channel = bot.get_channel(int(channel_id)) if hasattr(bot, "get_channel") else None
-        if channel is None and hasattr(bot, "fetch_channel"):
-            channel = await _awaited(bot.fetch_channel(int(channel_id)))
+        channel = await _resolve_discord_channel(bot, channel_id)
         send = getattr(channel, "send", None)
         if send is None:
             _log_owner_skip("discord reply not sent: channel missing")
@@ -388,14 +412,304 @@ async def send_discord_reply(bot, request: dict, text: str) -> None:
     sys.stderr.write(f"Discord reply sent for chat_id={room_id}\n")
 
 
+def channel_hint_from_signed_post(post: dict | None) -> dict | None:
+    """Protocol v1 channel_hint from the originating Discord channel on a signed owner post.
+
+    Hosted inbox requests carry the same discord_channel_id / discord_message_id.
+    Missing ids yield None so a job is scheduled without a hint.
+    """
+    data = post or {}
+    channel_id = _snowflake(data.get("discord_channel_id"))
+    if not channel_id:
+        raw = data.get("channel_hint")
+        if isinstance(raw, dict):
+            channel_id = _snowflake(raw.get("thread_id") or raw.get("channel_id"))
+            if channel_id:
+                message_id = _snowflake(raw.get("message_id") or data.get("discord_message_id"))
+                thread_id = _snowflake(raw.get("thread_id"))
+                return {
+                    "platform": "discord",
+                    "channel_id": _snowflake(raw.get("channel_id")) or channel_id,
+                    "thread_id": thread_id or None,
+                    "message_id": message_id or None,
+                    "label": str(raw.get("label") or "") or None,
+                }
+        return None
+    message_id = _snowflake(data.get("discord_message_id"))
+    return {
+        "platform": "discord",
+        "channel_id": channel_id,
+        "thread_id": None,
+        "message_id": message_id or None,
+        "label": None,
+    }
+
+
+def current_hosted_channel_hint() -> dict | None:
+    hint = _HOSTED_HINT.get()
+    return dict(hint) if isinstance(hint, dict) else None
+
+
+def _hint_channel_id(hint) -> str:
+    """Snowflake to post to. Empty when the hint is missing or not a Discord id."""
+    if not isinstance(hint, dict):
+        return ""
+    platform = str(hint.get("platform") or "discord").strip().lower()
+    if platform and platform != "discord":
+        return ""
+    return _snowflake(hint.get("thread_id") or hint.get("channel_id"))
+
+
+def wait_notice_text(*, position: int, eta_s: float | int | None) -> str:
+    """Short wait line: queue position and ETA. Matches Eche's on_wait notice."""
+    pos = max(1, int(position or 1))
+    if eta_s is None:
+        eta = ""
+    else:
+        try:
+            seconds = max(0, int(round(float(eta_s))))
+        except (TypeError, ValueError):
+            seconds = 0
+        if seconds <= 0:
+            eta = ""
+        elif seconds < 60:
+            eta = f", about {seconds}s"
+        else:
+            eta = f", about {max(1, seconds // 60)} min"
+    if pos <= 1:
+        return f"Waiting for the local model (next in line{eta})."
+    return f"Waiting for the local model (position {pos}{eta})."
+
+
+def _event_parts(event) -> tuple[str, dict]:
+    if not isinstance(event, dict):
+        return "", {}
+    kind = str(event.get("event") or event.get("type") or "")
+    data = event.get("data") if isinstance(event.get("data"), dict) else event
+    if not kind:
+        kind = str((data or {}).get("event") or (data or {}).get("type") or "")
+    return kind, data if isinstance(data, dict) else {}
+
+
+class _WaitNotice:
+    def __init__(self, *, job_id: str, channel_id: str, edit_every: float = WAIT_EDIT_EVERY_S):
+        self.job_id = job_id
+        self.channel_id = channel_id
+        self.edit_every = max(0.0, float(edit_every))
+        self.posted = None
+        self.last_text = ""
+        self.last_edit = 0.0
+        self.closed = False
+        self._lock = asyncio.Lock()
+
+    async def update(self, bot, *, position: int, eta_s=None) -> None:
+        if self.closed:
+            return
+        text = wait_notice_text(position=position, eta_s=eta_s)
+        async with self._lock:
+            if self.closed:
+                return
+            now = _mono()
+            if self.posted is None:
+                await self._post(bot, text)
+                return
+            if text == self.last_text:
+                return
+            if self.edit_every and (now - self.last_edit) < self.edit_every:
+                return
+            await self._edit(text)
+
+    async def _post(self, bot, text: str) -> None:
+        import sys
+
+        try:
+            channel = await _resolve_discord_channel(bot, self.channel_id)
+            send = getattr(channel, "send", None) if channel is not None else None
+            if send is None:
+                return
+            self.posted = await asyncio.wait_for(_awaited(send(text)), _WAIT_POST_TIMEOUT_S)
+        except Exception as exc:
+            sys.stderr.write(f"Wait notice not posted ({type(exc).__name__})\n")
+            self.posted = None
+            return
+        self.last_text = text
+        self.last_edit = _mono()
+
+    async def _edit(self, text: str) -> None:
+        import sys
+
+        edit = getattr(self.posted, "edit", None)
+        if edit is None:
+            return
+        try:
+            await asyncio.wait_for(_awaited(edit(content=text)), _WAIT_POST_TIMEOUT_S)
+        except Exception as exc:
+            sys.stderr.write(f"Wait notice not edited ({type(exc).__name__})\n")
+            return
+        self.last_text = text
+        self.last_edit = _mono()
+
+    async def clear(self, *, failed: bool = False) -> None:
+        """Take the notice down when the job starts, or finalize it on failure."""
+        import sys
+
+        self.closed = True
+        async with self._lock:
+            posted = self.posted
+            self.posted = None
+            self.last_text = ""
+        if posted is None:
+            return
+        delete = getattr(posted, "delete", None)
+        if delete is not None and not failed:
+            try:
+                await asyncio.wait_for(_awaited(delete()), _WAIT_POST_TIMEOUT_S)
+                return
+            except Exception as exc:
+                sys.stderr.write(f"Wait notice not deleted ({type(exc).__name__})\n")
+        edit = getattr(posted, "edit", None)
+        if edit is None:
+            if delete is not None and failed:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(_awaited(delete()), _WAIT_POST_TIMEOUT_S)
+            return
+        final = "The wait ended." if failed else "Starting now."
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(_awaited(edit(content=final)), _WAIT_POST_TIMEOUT_S)
+
+
+def _remember_closed(job_id: str) -> None:
+    if not job_id:
+        return
+    _CLOSED_WAIT_JOBS.add(job_id)
+    if len(_CLOSED_WAIT_JOBS) > 256:
+        extra = list(_CLOSED_WAIT_JOBS)[:64]
+        for item in extra:
+            _CLOSED_WAIT_JOBS.discard(item)
+
+
+async def forward_scheduler_event(bot, event) -> None:
+    """Post, edit, or clear a wait notice for one scheduler event.
+
+    The destination is only the event's channel_hint. A missing hint posts nothing.
+
+    Hourglass-only rule (owner, 2026-12-25): no text notice for loading or the
+    queue at all. Eche shows only the hourglass reaction after a real wait.
+    This relay therefore posts, edits, and deletes nothing for scheduler events.
+    Eche's local queue emits job.queued (position 1, behind false) for every
+    job, even one that starts at once, which made "Waiting for the local
+    model (next in line...)" flash before every response.
+    """
+    return
+    kind, data = _event_parts(event)
+    job_id = str((data or {}).get("job_id") or "")
+    if kind in {"job.queued", "job.wait_timer", "queued", "wait_timer"}:
+        if job_id and job_id in _CLOSED_WAIT_JOBS:
+            return
+        channel_id = _hint_channel_id((data or {}).get("channel_hint"))
+        if not channel_id:
+            return
+        key = job_id or channel_id
+        notice = _WAIT_NOTICES.get(key)
+        if notice is None:
+            notice = _WaitNotice(job_id=key, channel_id=channel_id)
+            _WAIT_NOTICES[key] = notice
+        elif notice.channel_id != channel_id:
+            return
+        await notice.update(
+            bot,
+            position=int((data or {}).get("position") or 1),
+            eta_s=(data or {}).get("eta_s"),
+        )
+        return
+    if kind in {"job.granted", "job.started", "job.failed", "granted", "started", "failed"}:
+        if job_id:
+            _remember_closed(job_id)
+        notice = _WAIT_NOTICES.pop(job_id, None) if job_id else None
+        if notice is None:
+            return
+        await notice.clear(failed=kind in {"job.failed", "failed"})
+
+
+@contextlib.contextmanager
+def bind_hosted_channel_hint(request: dict | None, *, bot=None):
+    """Bind the signed post's Discord channel so a hosted Eche job is scheduled with channel_hint."""
+    hint = channel_hint_from_signed_post(request)
+    token = _HOSTED_HINT.set(hint)
+    binder = None
+    try:
+        from core.turn_origin import bind_hosted
+
+        binder = bind_hosted(
+            discord_channel_id=(hint or {}).get("channel_id"),
+            discord_message_id=(hint or {}).get("message_id"),
+            room_id=str((request or {}).get("room_id") or "") or None,
+            bot=bot,
+        )
+        binder.__enter__()
+    except Exception:
+        binder = None
+    try:
+        yield hint
+    finally:
+        if binder is not None:
+            with contextlib.suppress(Exception):
+                binder.__exit__(None, None, None)
+        _HOSTED_HINT.reset(token)
+
+
+def hook_scheduler_wait_events(bot) -> None:
+    """Hand broker wait timers from Eche's scheduler client to this relay."""
+    if _SCHED_HOOKED["on"]:
+        return
+    try:
+        from core import scheduler_client as sched
+    except ImportError:
+        return
+    on_event = getattr(sched, "on_event", None)
+    if not callable(on_event):
+        return
+
+    def _on_sched(event):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(forward_scheduler_event(bot, event))
+
+    on_event(_on_sched)
+    _SCHED_HOOKED["on"] = True
+
+
+def reset_wait_notices() -> None:
+    """Drop in-memory wait notices. Tests use this between cases."""
+    _WAIT_NOTICES.clear()
+    _CLOSED_WAIT_JOBS.clear()
+    _SCHED_HOOKED["on"] = False
+
+
 async def handle_request(bot, request: dict, *, owner_uid: str, username: str, state: TurnState, call=None, build=None) -> str:
     """One inbox request. Returns the outbox text. An owner turn that came from Discord is also sent back there."""
-    text = await _compose_reply(
-        bot, request, owner_uid=owner_uid, username=username, state=state, call=call, build=build,
-    )
-    if str((request or {}).get("origin") or "") == "owner":
-        await send_discord_reply(bot, request, text)
-    return text
+    with bind_hosted_channel_hint(request, bot=bot) as hint:
+        try:
+            text = await _compose_reply(
+                bot, request, owner_uid=owner_uid, username=username, state=state, call=call, build=build,
+            )
+            if str((request or {}).get("origin") or "") == "owner":
+                await send_discord_reply(bot, request, text)
+            return text
+        finally:
+            channel_id = _hint_channel_id(hint)
+            if channel_id:
+                leftover = [
+                    key for key, notice in list(_WAIT_NOTICES.items())
+                    if notice.channel_id == channel_id
+                ]
+                for key in leftover:
+                    notice = _WAIT_NOTICES.pop(key, None)
+                    if notice is not None:
+                        _remember_closed(notice.job_id)
+                        await notice.clear()
 
 
 async def _compose_reply(bot, request: dict, *, owner_uid: str, username: str, state: TurnState, call=None, build=None) -> str:
@@ -521,8 +835,10 @@ def attach(bot, held: str) -> None:
             self._task = asyncio.create_task(self._poll())
 
         async def _poll(self):
+            hook_scheduler_wait_events(self.bot)
             while True:
                 self.owners.refresh()
+                hook_scheduler_wait_events(self.bot)
                 poll_inbox(self._inflight, self._one)
                 await asyncio.sleep(0.5)
 
@@ -543,6 +859,7 @@ def attach(bot, held: str) -> None:
     async def _add():
         cog = WaerhouseRelay(bot, held)
         await bot.add_cog(cog)
+        hook_scheduler_wait_events(bot)
         cog.cog_load()
 
     # attach() is called from setup_hook, which is already async. Schedule on the running loop.

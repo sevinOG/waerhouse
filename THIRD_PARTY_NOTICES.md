@@ -119,6 +119,10 @@ Check each model's licence before using it commercially.
 
 The phone web client (`mobile_web/`) has no third-party dependencies.
 
+The Resources tab gauge rings and Queue usage bars follow the Interface
+window look from [sevinOG/interface](https://github.com/sevinOG/interface)
+(MIT, Copyright (c) 2026 sevinOG). No Interface source files are vendored.
+
 ## Icons
 
 The desktop icon `waerhouse/assets/icon.png` is drawn by

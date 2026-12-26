@@ -2,7 +2,7 @@
 
 A progressive web app for the Waerhouse mobile API. The desktop app serves this folder at `/`. There is no build step: the files are HTML, CSS, and ES modules, and the browser loads them as they are.
 
-The client is dark and sized for a phone. It pairs with a 6-digit code, lists DMs and rooms, shows agents, and streams replies over the WebSocket.
+The client is dark and sized for a phone. It pairs with a 6-digit code, lists DMs and rooms, shows agents, shows host GPU/CPU/RAM and the scheduler queue, and streams replies over the WebSocket.
 
 ## How it is served
 
@@ -63,4 +63,5 @@ These are the spots the v1 contract leaves open, and the choices this client mak
 - After a drop, the client refetches chats, agents, and the open transcript, walking older pages until it overlaps a message it already has (at most five pages).
 - `POST /stop` may be `501`. The client shows the error text and leaves the transcript as it is. A `202` is followed by `message.done` carrying the text already streamed (the desktop does not store that unfinished reply). If nothing was streamed, the event is `message.error`.
 - The pairing page reads `?code=` from the address, which is what the desktop QR encodes.
+- The Resources tab polls `GET /api/v1/resources` and `GET /api/v1/queue` (Scheduler Protocol v1) while it is open, with the same pairing bearer token as the other tabs. Numeric probe fields may be `null`; gauges then show `--` and an empty ring. A missing or unreachable endpoint greys the gauges and shows a message. `?mock=resources` (optional `load=high`, `queue=empty`, and `gpu=null`) or `localStorage.waerhouse.mock = "resources"` feeds client-side mock data for screenshots and tests. Gauge rings and the Queue usage bars follow the Interface window look from [sevinOG/interface](https://github.com/sevinOG/interface) (MIT, Copyright (c) 2026 sevinOG): 8px rounded bars, 12px captions, and green / amber / red at 75% and 90%.
 - A `401` on an authenticated call, or a socket closed with `1008`, `4001`, or `4401`, clears the token and returns to pairing. Pair failures stay on the pairing screen (`400` or `429`).

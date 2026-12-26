@@ -128,8 +128,12 @@ class _Client:
 
 
 class MobileRuntime:
-    def __init__(self, host, *, detect=None, web_root: str | Path | None = None, ping_interval: float = 20.0):
+    def __init__(self, host, *, detect=None, web_root: str | Path | None = None, ping_interval: float = 20.0, broker=None):
         self.host = host
+        if broker is None:
+            from waerhouse.scheduler_broker import get_broker
+            broker = get_broker()
+        self.broker = broker
         self.detect = detect or detect_host_ips
         self._web_root_override = web_root
         self.ping_interval = float(ping_interval)
@@ -395,6 +399,7 @@ class MobileRuntime:
         app.router.add_post("/api/v1/pair", self._pair)
         app.router.add_get("/api/v1/me", self._me)
         app.router.add_get("/api/v1/agent-editor", self._agent_editor)
+        app.router.add_get("/api/v1/providers/{provider_id}/models", self._provider_models)
         app.router.add_get("/api/v1/agents", self._agents)
         app.router.add_post("/api/v1/agents", self._create_agent)
         app.router.add_get("/api/v1/agents/{agent_id}", self._agent)
@@ -438,6 +443,13 @@ class MobileRuntime:
         app.router.add_get("/api/v1/eche/versions/status", self._eche_versions_status)
         app.router.add_post("/api/v1/eche/versions/switch", self._eche_versions_switch)
         app.router.add_post("/api/v1/eche/versions/previous", self._eche_versions_previous)
+        app.router.add_get("/api/v1/eche/models", self._eche_models)
+        app.router.add_post("/api/v1/eche/model", self._eche_set_model)
+        app.router.add_get("/api/v1/eche/reasoning", self._eche_reasoning)
+        app.router.add_post("/api/v1/eche/reasoning", self._eche_set_reasoning)
+        from waerhouse.mobile.scheduler_routes import register_scheduler_routes
+
+        register_scheduler_routes(app, self.broker)
         app.router.add_get("/", self._page)
         app.router.add_get("/{tail:.*}", self._page)
         return app
@@ -447,7 +459,7 @@ class MobileRuntime:
         try:
             return await handler(request)
         except web.HTTPException as exc:
-            if request.path.startswith("/api/"):
+            if request.path.startswith("/api/") or request.path.startswith("/v1/"):
                 if exc.status == 413:
                     return _json_error(413, "bad_request", "That request is too large.")
                 code = "not_found" if exc.status == 404 else "error"
@@ -458,10 +470,13 @@ class MobileRuntime:
     async def _auth(self, request: web.Request, handler):
         path = request.path
         # The stream authenticates with ?token= or a first auth frame, not this header.
-        if path in {"/api/v1/health", "/api/v1/pair", "/api/v1/stream"} or not path.startswith("/api/"):
+        is_api = path.startswith("/api/") or path.startswith("/v1/")
+        if path in {"/api/v1/health", "/api/v1/pair", "/api/v1/stream"} or not is_api:
             return await handler(request)
         header = request.headers.get("Authorization", "")
         token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+        if not token and path in {"/api/v1/events", "/v1/events"}:
+            token = (request.query.get("token") or "").strip()
         device = self.auth.device_for_token(token) if token else None
         if device is None:
             return _json_error(401, "unauthorized", "Sign in with a pairing code.")
@@ -650,6 +665,80 @@ class MobileRuntime:
 
     async def _eche_stop(self, request: web.Request) -> web.Response:
         return await self._eche_action(request, "stop")
+
+    async def _provider_models(self, request: web.Request) -> web.Response:
+        provider_id = str(request.match_info.get("provider_id") or "").strip()
+        agent_id = str(request.query.get("agent_id") or "").strip()
+        if not provider_id:
+            return _json_error(400, "bad_request", "Provider id is required.")
+        try:
+            payload = await asyncio.to_thread(self.host.agent_model_list, provider_id, agent_id)
+        except Exception as exc:
+            return self._fail(exc)
+        models_out = [str(m).strip() for m in (payload.get("models") or []) if str(m or "").strip()]
+        return web.json_response({
+            "provider_id": provider_id,
+            "models": models_out,
+            "error": str(payload.get("error") or ""),
+        })
+
+    async def _eche_models(self, request: web.Request) -> web.Response:
+        from waerhouse.mobile import eche_view
+
+        slot = str(request.query.get("slot") or "").strip()
+        refresh = request.query.get("refresh") in {"1", "true"}
+        try:
+            payload = await asyncio.to_thread(eche_view.models, self.host, slot=slot, refresh=refresh)
+        except ValueError as exc:
+            return _json_error(400, "bad_request", str(exc)[:180])
+        return web.json_response(payload)
+
+    async def _eche_set_model(self, request: web.Request) -> web.Response:
+        from waerhouse.mobile import eche_view
+
+        body = await self._read_body(request)
+        if isinstance(body, web.Response):
+            return body
+        model = str(body.get("model") or "")
+        slot = str(body.get("slot") or "")
+        try:
+            payload = await asyncio.to_thread(eche_view.set_model, self.host, model, slot=slot)
+        except ValueError as exc:
+            return _json_error(400, "bad_request", str(exc)[:180])
+        except eche_view.NotInstalled as exc:
+            return _json_error(409, "not_installed", str(exc))
+        except eche_view.Failed as exc:
+            return _json_error(500, "eche_failed", str(exc))
+        return web.json_response(payload)
+
+    async def _eche_reasoning(self, request: web.Request) -> web.Response:
+        from waerhouse.mobile import eche_view
+
+        slot = str(request.query.get("slot") or "").strip()
+        try:
+            payload = await asyncio.to_thread(eche_view.reasoning, self.host, slot=slot)
+        except ValueError as exc:
+            return _json_error(400, "bad_request", str(exc)[:180])
+        return web.json_response(payload)
+
+    async def _eche_set_reasoning(self, request: web.Request) -> web.Response:
+        from waerhouse.mobile import eche_view
+
+        body = await self._read_body(request)
+        if isinstance(body, web.Response):
+            return body
+        if "enabled" not in body or not isinstance(body.get("enabled"), bool):
+            return _json_error(400, "bad_request", "enabled must be a boolean.")
+        slot = str(body.get("slot") or "")
+        try:
+            payload = await asyncio.to_thread(eche_view.set_reasoning, self.host, body["enabled"], slot=slot)
+        except ValueError as exc:
+            return _json_error(400, "bad_request", str(exc)[:180])
+        except eche_view.NotInstalled as exc:
+            return _json_error(409, "not_installed", str(exc))
+        except eche_view.Failed as exc:
+            return _json_error(500, "eche_failed", str(exc))
+        return web.json_response(payload)
 
     async def _me(self, request: web.Request) -> web.Response:
         device = request["device"]
@@ -1105,7 +1194,7 @@ class MobileRuntime:
         return web.FileResponse(path)
 
     async def _page(self, request: web.Request) -> web.Response:
-        if request.path.startswith("/api/"):
+        if request.path.startswith("/api/") or request.path.startswith("/v1/"):
             return _json_error(404, "not_found", "No such endpoint.")
         root = find_web_root(self._web_root_override)
         if root is None:
@@ -1246,7 +1335,25 @@ class MobileRuntime:
         ready.set()
         stop = asyncio.Event()
         self._stop_async = stop
+
+        async def _broker_ticker() -> None:
+            while not stop.is_set():
+                try:
+                    self.broker.tick()
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue
+
+        ticker_task = asyncio.create_task(_broker_ticker())
         await stop.wait()
+        ticker_task.cancel()
+        try:
+            await ticker_task
+        except asyncio.CancelledError:
+            pass
         for client in list(self._clients):
             try:
                 await client.ws.close()

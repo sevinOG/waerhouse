@@ -239,3 +239,221 @@ def feed(host, since: str = "", kinds: str | None = None) -> dict:
         "running": bool(getattr(eche, "running", False)),
         "limit": 500,
     }
+
+
+_MODEL_KEYS = {
+    "llamacpp": "llamacpp_model",
+    "ollama": "ollama_model",
+    "cloud": "cloud_model",
+    "openrouter": "openrouter_model",
+    "xai": "xai_model",
+    "meta": "meta_model",
+}
+_SLOT_LABELS = {
+    "llamacpp": "llama.cpp",
+    "ollama": "Ollama",
+    "cloud": "Groq",
+    "openrouter": "OpenRouter",
+    "xai": "xAI",
+    "meta": "Meta",
+}
+_REASONING_KEYS = {
+    "llamacpp": "reasoning_ollama",
+    "ollama": "reasoning_ollama",
+    "cloud": "reasoning_cloud",
+    "xai": "reasoning_cloud",
+    "meta": "reasoning_cloud",
+    "openrouter": "reasoning_openrouter",
+}
+_MODEL_SENTINELS = {"", "no model saved"}
+_RESTART_NOTICE = "Applies on the next Eche start."
+_REASONING_NOTICE = "Applies on the next Eche reply — no restart needed."
+
+
+def _flag(value, default: bool = False) -> bool:
+    text = str(value if value is not None else "").strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def _clean_model_val(value) -> str:
+    text = str(value or "").strip()
+    return "" if text.lower() in _MODEL_SENTINELS else text
+
+
+def _resolve_slot(slot: str, provider_backend: str) -> str:
+    chosen = str(slot or "").strip().lower()
+    if chosen:
+        if chosen not in _MODEL_KEYS:
+            raise ValueError("Unknown Eche provider slot.")
+        return chosen
+    backend = str(provider_backend or "").strip().lower()
+    return backend if backend in _MODEL_KEYS else "llamacpp"
+
+
+def models(host, slot: str = "", refresh: bool = False) -> dict:
+    """Read Eche's current model and available models using the host's SettingsClient path."""
+    installed = _installed(host)
+    if not installed:
+        return {
+            "installed": False,
+            "slot": _resolve_slot(slot, "llamacpp"),
+            "slot_label": _SLOT_LABELS[_resolve_slot(slot, "llamacpp")],
+            "provider_backend": "",
+            "current": "",
+            "models": [],
+            "error": "Eche is not installed. Install it from the desktop Eche tab.",
+            "restart_notice": _RESTART_NOTICE,
+        }
+    values = {}
+    read_error = ""
+    read_fn = getattr(host, "eche_read", None)
+    if callable(read_fn):
+        try:
+            row = dict(read_fn() or {})
+            values = dict(row.get("values") or {})
+        except Exception as exc:
+            read_error = _redact(" ".join(str(exc).split()))[:180]
+    backend = str(values.get("provider_backend") or "").strip().lower()
+    target = _resolve_slot(slot, backend)
+    current = _clean_model_val(values.get(_MODEL_KEYS[target]))
+    model_list: list[str] = []
+    list_error = ""
+    list_fn = getattr(host, "eche_models", None)
+    if callable(list_fn):
+        try:
+            res = dict(list_fn(target, refresh=bool(refresh)) or {})
+            for item in res.get("models") or []:
+                name = str(item or "").strip()
+                if name and name not in model_list:
+                    model_list.append(name)
+            list_error = str(res.get("error") or "").strip()
+        except Exception as exc:
+            list_error = _redact(" ".join(str(exc).split()))[:180] or "Could not load Eche models."
+    return {
+        "installed": True,
+        "slot": target,
+        "slot_label": _SLOT_LABELS.get(target, target),
+        "provider_backend": backend or target,
+        "current": current,
+        "models": model_list,
+        "error": list_error or read_error,
+        "restart_notice": _RESTART_NOTICE,
+    }
+
+
+def set_model(host, model: str, slot: str = "") -> dict:
+    """Set Eche's model through the host's SettingsClient path (never writes settings JSON directly)."""
+    if not _installed(host):
+        raise NotInstalled("Eche is not installed. Install it from the desktop Eche tab.")
+    cleaned = str(model or "").strip()
+    if not cleaned or len(cleaned) > 240 or any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("Choose a valid model name.")
+    backend = ""
+    read_fn = getattr(host, "eche_read", None)
+    if callable(read_fn):
+        try:
+            row = dict(read_fn() or {})
+            backend = str((row.get("values") or {}).get("provider_backend") or "").strip().lower()
+        except Exception:
+            backend = ""
+    target = _resolve_slot(slot, backend)
+    changes = {_MODEL_KEYS[target]: cleaned}
+    if slot and target != backend:
+        changes["provider_backend"] = target
+    apply_fn = getattr(host, "eche_apply", None)
+    if not callable(apply_fn):
+        raise Failed("Eche settings cannot be updated from this host.")
+    try:
+        res = dict(apply_fn(changes) or {})
+    except Exception as exc:
+        raise Failed(_redact(" ".join(str(exc).split()))[:200] or "Eche model could not be saved.") from None
+    running = bool(getattr(getattr(host, "eche", None), "running", False))
+    notice = str(res.get("notice") or "").strip() or "applies on the next Eche start"
+    return {
+        "ok": True,
+        "slot": target,
+        "slot_label": _SLOT_LABELS.get(target, target),
+        "model": cleaned,
+        "current": cleaned,
+        "notice": notice,
+        "running": running,
+    }
+
+
+def reasoning(host, slot: str = "") -> dict:
+    """Read Eche's current reasoning (thinking) setting via host.eche_read()."""
+    installed = _installed(host)
+    if not installed:
+        target = _resolve_slot(slot, "llamacpp")
+        return {
+            "installed": False,
+            "slot": target,
+            "slot_label": _SLOT_LABELS[target],
+            "provider_backend": "",
+            "key": _REASONING_KEYS[target],
+            "enabled": False,
+            "error": "Eche is not installed. Install it from the desktop Eche tab.",
+            "notice": _REASONING_NOTICE,
+        }
+    values = {}
+    read_error = ""
+    read_fn = getattr(host, "eche_read", None)
+    if callable(read_fn):
+        try:
+            row = dict(read_fn() or {})
+            values = dict(row.get("values") or {})
+        except Exception as exc:
+            read_error = _redact(" ".join(str(exc).split()))[:180]
+    backend = str(values.get("provider_backend") or "").strip().lower()
+    target = _resolve_slot(slot, backend)
+    key = _REASONING_KEYS[target]
+    return {
+        "installed": True,
+        "slot": target,
+        "slot_label": _SLOT_LABELS.get(target, target),
+        "provider_backend": backend or target,
+        "key": key,
+        "enabled": _flag(values.get(key), False),
+        "error": read_error,
+        "notice": _REASONING_NOTICE,
+    }
+
+
+def set_reasoning(host, enabled, slot: str = "") -> dict:
+    """Toggle Eche's reasoning (thinking) through host.eche_apply() (live per-request in Eche)."""
+    if not _installed(host):
+        raise NotInstalled("Eche is not installed. Install it from the desktop Eche tab.")
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be a boolean.")
+    backend = ""
+    read_fn = getattr(host, "eche_read", None)
+    if callable(read_fn):
+        try:
+            row = dict(read_fn() or {})
+            backend = str((row.get("values") or {}).get("provider_backend") or "").strip().lower()
+        except Exception:
+            backend = ""
+    target = _resolve_slot(slot, backend)
+    key = _REASONING_KEYS[target]
+    apply_fn = getattr(host, "eche_apply", None)
+    if not callable(apply_fn):
+        raise Failed("Eche settings cannot be updated from this host.")
+    try:
+        res = dict(apply_fn({key: "1" if enabled else "0"}) or {})
+    except Exception as exc:
+        raise Failed(_redact(" ".join(str(exc).split()))[:200] or "Eche reasoning setting could not be saved.") from None
+    running = bool(getattr(getattr(host, "eche", None), "running", False))
+    notice = str(res.get("notice") or "").strip() or _REASONING_NOTICE
+    return {
+        "ok": True,
+        "slot": target,
+        "slot_label": _SLOT_LABELS.get(target, target),
+        "key": key,
+        "enabled": enabled,
+        "notice": notice,
+        "running": running,
+    }

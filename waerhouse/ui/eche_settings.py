@@ -58,8 +58,11 @@ _SECRET_LABELS = {
 }
 _REASONING_KEYS = {
     "cloud": "reasoning_cloud",
+    "xai": "reasoning_cloud",
+    "meta": "reasoning_cloud",
     "openrouter": "reasoning_openrouter",
     "ollama": "reasoning_ollama",
+    "llamacpp": "reasoning_ollama",
 }
 _CHAT_CTX_DEFAULT = 4096
 _CHAT_CTX_MIN = 2048
@@ -142,7 +145,7 @@ class EcheSettings(QWidget):
         self._model_text = {name: "" for name in _MODEL_KEYS}
         self._model_loaded = dict(self._model_text)
         self._secret_draft = {name: "" for name in _SECRET_KEYS}
-        self._reasoning = {name: False for name in _REASONING_KEYS}
+        self._reasoning = {key: False for key in dict.fromkeys(_REASONING_KEYS.values())}
         self._cols = 0
         self._cards: list[QFrame] = []
 
@@ -586,8 +589,9 @@ class EcheSettings(QWidget):
             self._secret_draft[previous] = self.model_key.text()
             if self.model_key.text():
                 self._dirty.add("secret:" + previous)
-        if previous in self._reasoning:
-            self._reasoning[previous] = self.reasoning.isChecked()
+        prev_reasoning_key = _REASONING_KEYS.get(previous)
+        if prev_reasoning_key:
+            self._reasoning[prev_reasoning_key] = self.reasoning.isChecked()
         self._shown = backend
         self.model_list.blockSignals(True)
         self.model.blockSignals(True)
@@ -601,7 +605,7 @@ class EcheSettings(QWidget):
         self.model_key.setText(self._secret_draft.get(backend, ""))
         self.model_key.blockSignals(False)
         self.reasoning.blockSignals(True)
-        self.reasoning.setChecked(bool(self._reasoning.get(backend, False)))
+        self.reasoning.setChecked(bool(self._reasoning.get(_REASONING_KEYS.get(backend, ""), False)))
         self.reasoning.blockSignals(False)
         self._dirty.add("provider_backend")
         self._sync_rows()
@@ -611,11 +615,25 @@ class EcheSettings(QWidget):
         self._sync_search()
 
     def _on_reasoning(self, checked: bool) -> None:
-        backend = self._backend()
-        if backend not in _REASONING_KEYS:
+        key = _REASONING_KEYS.get(self._backend())
+        if not key:
             return
-        self._reasoning[backend] = bool(checked)
-        self._dirty.add(_REASONING_KEYS[backend])
+        self._reasoning[key] = bool(checked)
+        self._dirty.add(key)
+
+    def reasoning_key(self) -> str:
+        return _REASONING_KEYS.get(self._backend(), "reasoning_ollama")
+
+    def set_reasoning_live(self, checked: bool) -> None:
+        """Sync the Settings checkbox when the quick header toggle saves live."""
+        key = self.reasoning_key()
+        self._reasoning[key] = bool(checked)
+        self.reasoning.blockSignals(True)
+        try:
+            self.reasoning.setChecked(bool(checked))
+        finally:
+            self.reasoning.blockSignals(False)
+        self._dirty.discard(key)
 
     def _mirror_xai(self, source: QLineEdit, text: str) -> None:
         other = self.xai_slot if source is self.xai_key else self.xai_key
@@ -731,9 +749,9 @@ class EcheSettings(QWidget):
             self._model_text[name] = str(values.get(key) or "")
         self._model_loaded = dict(self._model_text)
         self.model.setText(self._model_text[backend])
-        for name, key in _REASONING_KEYS.items():
-            self._reasoning[name] = _flag(values.get(key), False)
-        self.reasoning.setChecked(bool(self._reasoning.get(backend, False)))
+        for key in dict.fromkeys(_REASONING_KEYS.values()):
+            self._reasoning[key] = _flag(values.get(key), False)
+        self.reasoning.setChecked(bool(self._reasoning.get(_REASONING_KEYS.get(backend, ""), False)))
         search = str(values.get("search_provider") or "grok").strip().lower()
         if search not in {"grok", "gemini"}:
             search = "grok"
@@ -840,9 +858,9 @@ class EcheSettings(QWidget):
         ):
             if key in self._dirty:
                 out[key] = field.text().strip()
-        for name, key in _REASONING_KEYS.items():
+        for key in dict.fromkeys(_REASONING_KEYS.values()):
             if key in self._dirty:
-                out[key] = "1" if self._reasoning.get(name) else "0"
+                out[key] = "1" if self._reasoning.get(key) else "0"
         for key, box in self._checks:
             if key in self._dirty:
                 out[key] = "1" if box.isChecked() else "0"

@@ -99,6 +99,29 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
     echeVersionPrevious() {
       return request("POST", "/api/v1/eche/versions/previous", { confirm: true });
     },
+    echeModels({ slot, refresh } = {}) {
+      const q = new URLSearchParams();
+      if (slot) q.set("slot", slot);
+      if (refresh) q.set("refresh", "1");
+      const tail = q.toString();
+      return request("GET", `/api/v1/eche/models${tail ? `?${tail}` : ""}`);
+    },
+    echeSetModel(model, slot) {
+      const body = { model };
+      if (slot) body.slot = slot;
+      return request("POST", "/api/v1/eche/model", body);
+    },
+    echeReasoning({ slot } = {}) {
+      const q = new URLSearchParams();
+      if (slot) q.set("slot", slot);
+      const tail = q.toString();
+      return request("GET", `/api/v1/eche/reasoning${tail ? `?${tail}` : ""}`);
+    },
+    echeSetReasoning(enabled, slot) {
+      const body = { enabled: !!enabled };
+      if (slot) body.slot = slot;
+      return request("POST", "/api/v1/eche/reasoning", body);
+    },
     aiPicker() {
       return request("GET", "/api/v1/trading/ai-picker");
     },
@@ -107,6 +130,12 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
     },
     aiPickerSave(body) {
       return request("POST", "/api/v1/trading/ai-picker", body);
+    },
+    resources() {
+      return request("GET", "/api/v1/resources");
+    },
+    queue() {
+      return request("GET", "/api/v1/queue");
     },
     tradingStatus() {
       return request("GET", "/api/v1/trading/status");
@@ -123,6 +152,10 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
     },
     agentEditor() {
       return request("GET", "/api/v1/agent-editor");
+    },
+    providerModels(providerId, agentId) {
+      const q = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : "";
+      return request("GET", `/api/v1/providers/${encodeURIComponent(providerId)}/models${q}`);
     },
     agent(agentId) {
       return request("GET", `/api/v1/agents/${encodeURIComponent(agentId)}`);

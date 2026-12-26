@@ -1,0 +1,774 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://waerhouse.local/schemas/scheduler_protocol_v1.json",
+  "title": "Waerhouse Scheduler Protocol v1",
+  "description": "Machine-readable schema for Waerhouse Scheduler/Broker Protocol v1 requests, responses, events, and error codes.",
+  "type": "object",
+  "$defs": {
+    "ProtocolVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "ResourceClass": {
+      "type": "string",
+      "enum": [
+        "gpu",
+        "cpu"
+      ]
+    },
+    "ClientKind": {
+      "type": "string",
+      "enum": [
+        "eche",
+        "trade",
+        "ui",
+        "worker",
+        "other"
+      ]
+    },
+    "JobState": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "granted",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "expired"
+      ]
+    },
+    "QueueVisibleState": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "granted"
+      ]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "idle-unload-failed",
+        "model-too-big",
+        "llama-does-not-fit",
+        "llama-load-failed",
+        "no-room",
+        "residency-unknown",
+        "gpu-share-timeout",
+        "gpu-lock-timeout",
+        "gpu-lock-path-changed",
+        "chat-server-elsewhere",
+        "checker-model-mismatch",
+        "checker-unfit",
+        "checker-partial-offload",
+        "checker-health",
+        "checker_unavailable",
+        "unauthorized",
+        "invalid-request",
+        "unknown-client",
+        "job-not-found",
+        "command-not-found",
+        "invalid-state-transition",
+        "lease-expired",
+        "lease-mismatch",
+        "queue-timeout",
+        "queue-full",
+        "client-disconnected",
+        "broker-shutting-down",
+        "internal-error"
+      ]
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "required": [
+        "error",
+        "detail"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "protocol_version": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "ts": {
+          "type": "number"
+        }
+      }
+    },
+    "ChannelHint": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "platform": {
+          "type": "string"
+        },
+        "channel_id": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "ResidentModel": {
+      "type": "object",
+      "required": [
+        "model"
+      ],
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "vram_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "last_active": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "ClientRegisterRequest": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "kind"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "kind": {
+          "$ref": "#/$defs/ClientKind"
+        },
+        "protocol_version": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resident_models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResidentModel"
+          }
+        }
+      }
+    },
+    "ClientRegisterResponse": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "kind",
+        "session_id",
+        "protocol_version",
+        "heartbeat_interval_s",
+        "lease_ttl_s",
+        "wait_timer_interval_s",
+        "server_time"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ClientKind"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "protocol_version": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "heartbeat_interval_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "lease_ttl_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "wait_timer_interval_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "server_time": {
+          "type": "number"
+        }
+      }
+    },
+    "JobSubmitRequest": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "resource"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceClass"
+        },
+        "model": {
+          "type": "string"
+        },
+        "estimated_vram_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": -10,
+          "maximum": 10,
+          "default": 0
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "max_wait_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "allow_partial_offload": {
+          "type": "boolean"
+        },
+        "channel_hint": {
+          "$ref": "#/$defs/ChannelHint"
+        },
+        "idempotency_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        }
+      }
+    },
+    "JobRecord": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "client_id",
+        "model",
+        "resource",
+        "state",
+        "position",
+        "wait_s",
+        "eta_s",
+        "enqueued_at"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceClass"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wait_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "eta_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "enqueued_at": {
+          "type": "number"
+        },
+        "granted_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "started_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lease_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lease_expires_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "channel_hint": {
+          "$ref": "#/$defs/ChannelHint"
+        },
+        "error_code": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "JobAckRequest": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "lease_id"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "lease_id": {
+          "type": "string"
+        },
+        "vram_used_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "JobHeartbeatRequest": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "lease_id"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "lease_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "granted",
+            "running"
+          ]
+        },
+        "progress_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "eta_remaining_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "vram_used_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "JobReleaseRequest": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "lease_id",
+        "outcome"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "lease_id": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "failed"
+          ]
+        },
+        "error_code": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "duration_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "ClearIdleWeightsRequest": {
+      "type": "object",
+      "required": [
+        "target_client_id"
+      ],
+      "properties": {
+        "target_client_id": {
+          "type": "string"
+        },
+        "requested_by": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "needed_vram_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_residency_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "grace_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "timeout_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "ClearIdleWeightsAckRequest": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "status"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "busy",
+            "deferred",
+            "failed"
+          ]
+        },
+        "freed_vram_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unloaded_models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error_code": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "retry_after_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "ResourcesResponse": {
+      "type": "object",
+      "required": [
+        "gpu",
+        "cpu",
+        "ram",
+        "ts"
+      ],
+      "properties": {
+        "gpu": {
+          "type": "object",
+          "required": [
+            "util_pct",
+            "vram_used_bytes",
+            "vram_total_bytes",
+            "name"
+          ],
+          "properties": {
+            "util_pct": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 100
+            },
+            "vram_used_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "vram_total_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        "cpu": {
+          "type": "object",
+          "required": [
+            "util_pct"
+          ],
+          "properties": {
+            "util_pct": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "ram": {
+          "type": "object",
+          "required": [
+            "used_bytes",
+            "total_bytes"
+          ],
+          "properties": {
+            "used_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "total_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        },
+        "ts": {
+          "type": "number"
+        }
+      }
+    },
+    "QueueEntry": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "client_id",
+        "model",
+        "resource",
+        "state",
+        "position",
+        "wait_s",
+        "eta_s",
+        "enqueued_at"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceClass"
+        },
+        "state": {
+          "$ref": "#/$defs/QueueVisibleState"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wait_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "eta_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "enqueued_at": {
+          "type": "number"
+        }
+      }
+    },
+    "QueueResponse": {
+      "type": "object",
+      "required": [
+        "entries",
+        "ts"
+      ],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QueueEntry"
+          }
+        },
+        "ts": {
+          "type": "number"
+        }
+      }
+    },
+    "EventEnvelope": {
+      "type": "object",
+      "required": [
+        "seq",
+        "event",
+        "ts",
+        "data"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "event": {
+          "type": "string",
+          "enum": [
+            "job.queued",
+            "job.wait_timer",
+            "job.granted",
+            "job.started",
+            "job.released",
+            "job.failed",
+            "queue.updated",
+            "resources.updated",
+            "command.clear_idle_weights",
+            "command.ack"
+          ]
+        },
+        "ts": {
+          "type": "number"
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

@@ -3,6 +3,7 @@
 
 import { el } from "./dom.js";
 import { menuSelect } from "./manage.js";
+import { createModelSelect } from "./model_select.js";
 
 const POLL_MS = 4000;
 const CONFIRM_MS = 4000;
@@ -23,11 +24,20 @@ export function mountEche(parent, { api }) {
   const detail = el("div", { class: "eche-detail" });
   const version = el("div", { class: "eche-detail" });
   const card = el("div", { class: "eche-card" }, [el("div", { class: "eche-line" }, [dot, word]), detail, version]);
-  const runBtn = el("button", { type: "button", class: "btn primary eche-run", text: "Run" });
-  const stopBtn = el("button", { type: "button", class: "btn danger eche-stop", text: "Stop" });
+  const runBtn = el("button", { type: "button", class: "btn primary eche-run", text: "Run Eche" });
+  const stopBtn = el("button", { type: "button", class: "btn eche-stop", text: "Stop Eche" });
+  const resetBtn = el("button", { type: "button", class: "btn danger eche-reset", text: "Reset memory…" });
+  const danger = el("div", { class: "eche-danger" }, [
+    el("div", { class: "eche-danger-title", text: "Danger zone" }),
+    el("p", { class: "note", text: "Clears what Eche remembers from its chats. This cannot be undone." }),
+    resetBtn,
+  ]);
   const note = el("p", { class: "note eche-note", role: "status" });
   const hint = el("p", { class: "note", text: "Tap a button, then tap again to confirm. Settings and updates stay on the desktop." });
-  screen.append(el("h2", { class: "screen-title", text: "Eche" }), card, el("div", { class: "eche-actions" }, [runBtn, stopBtn]), note, hint);
+  const pill = el("span", { class: "eche-pill stopped", text: "Checking…" });
+  const headText = el("div", { class: "header-text" }, [el("p", { class: "eyebrow", text: "Waerhouse" }), el("h1", { text: "Eche" })]);
+  const head = el("header", { class: "header eche-header" }, [headText, pill]);
+  screen.append(head, card, el("div", { class: "eche-actions" }, [runBtn, stopBtn]), note, hint);
 
   // Live feed: the same read-only events as the desktop Eche tab feed. Text only, nothing can be sent from here.
   const FEED_MS = 2000;
@@ -82,10 +92,176 @@ export function mountEche(parent, { api }) {
     el("div", { class: "eche-card" }, [verCurrent, verPrev]),
     verNote, verList, verHint,
   ]);
-  screen.append(verBox);
+  const feedBox = el("div", { class: "eche-feed-box" }, [
+    el("div", { class: "eche-feed-head" }, [el("h3", { class: "eche-feed-title", text: "Live feed" }), feedNote]),
+    chipRow,
+    feed,
+  ]);
+  // Eche model picker (reads/writes via desktop SettingsClient path)
+  const modelBadge = el("span", { class: "eche-model-badge", text: "llama.cpp" });
+  const modelCurrent = el("div", { class: "eche-model-current", text: "Loading…" });
+  const modelPicker = createModelSelect({
+    id: "eche-model-select",
+    emptyLabel: "No model selected",
+    emptyListNote: "No local GGUF models found.",
+  });
+  const modelSaveBtn = el("button", { type: "button", class: "btn primary eche-model-save", text: "Save model", disabled: true });
+  const modelRefreshBtn = el("button", { type: "button", class: "btn eche-model-refresh", text: "Refresh" });
+  const modelNotice = el("p", { class: "eche-note eche-model-notice", text: "Changes apply on the next Eche start." });
+  const reasoningInput = el("input", {
+    type: "checkbox",
+    class: "eche-switch-input",
+    id: "eche-reasoning-toggle",
+    role: "switch",
+    "aria-label": "Eche reasoning (thinking)",
+  });
+  const reasoningState = el("span", { class: "eche-reasoning-state", text: "Off" });
+  const reasoningNotice = el("p", { class: "eche-note eche-reasoning-notice", text: "Applies on the next Eche reply — no restart needed." });
+  const reasoningBox = el("div", { class: "eche-reasoning-box" }, [
+    el("label", { class: "eche-reasoning-row", for: "eche-reasoning-toggle" }, [
+      el("span", { class: "eche-reasoning-meta" }, [
+        el("span", { class: "eche-reasoning-title", text: "Reasoning (thinking)" }),
+        reasoningState,
+      ]),
+      el("span", { class: "eche-switch" }, [
+        reasoningInput,
+        el("span", { class: "eche-switch-track", "aria-hidden": "true" }),
+      ]),
+    ]),
+    reasoningNotice,
+  ]);
+  const modelCard = el("div", { class: "eche-card eche-model-card" }, [
+    el("div", { class: "eche-model-head" }, [
+      el("span", { class: "eche-ver-label", id: "eche-model-select-label", text: "Model" }),
+      modelBadge,
+    ]),
+    modelCurrent,
+    modelPicker.node,
+    modelPicker.note,
+    el("div", { class: "eche-model-actions" }, [modelSaveBtn, modelRefreshBtn]),
+    modelNotice,
+    reasoningBox,
+  ]);
+  screen.append(modelCard);
 
+  let echeReasoningState = { slot: "llamacpp", enabled: false, installed: true };
+  let reasoningSaving = false;
 
-  screen.append(el("div", { class: "eche-feed-head" }, [el("h3", { class: "eche-feed-title", text: "Live feed" }), feedNote]), chipRow, feed);
+  function paintReasoning() {
+    reasoningInput.checked = !!echeReasoningState.enabled;
+    reasoningInput.disabled = reasoningSaving || !echeReasoningState.installed;
+    reasoningState.textContent = echeReasoningState.enabled ? "On" : "Off";
+    reasoningState.classList.toggle("on", !!echeReasoningState.enabled);
+  }
+
+  async function loadEcheReasoning() {
+    reasoningInput.disabled = true;
+    try {
+      const res = await api.echeReasoning();
+      echeReasoningState = {
+        slot: (res && res.slot) || echeModelState.slot || "llamacpp",
+        enabled: !!(res && res.enabled),
+        installed: !(res && res.installed === false),
+      };
+      if (res && res.error) reasoningNotice.textContent = res.error;
+      else if (res && res.notice) reasoningNotice.textContent = res.notice;
+    } catch (error) {
+      reasoningNotice.textContent = (error && (error.detail || error.message)) || "Could not load reasoning setting.";
+    } finally {
+      paintReasoning();
+    }
+  }
+
+  reasoningInput.addEventListener("change", async () => {
+    if (reasoningSaving) return;
+    const prev = !!echeReasoningState.enabled;
+    const next = !!reasoningInput.checked;
+    reasoningSaving = true;
+    echeReasoningState.enabled = next;
+    paintReasoning();
+    reasoningNotice.textContent = next ? "Turning reasoning on…" : "Turning reasoning off…";
+    try {
+      const res = await api.echeSetReasoning(next, echeReasoningState.slot);
+      echeReasoningState.enabled = !!(res && res.enabled);
+      reasoningNotice.textContent = echeReasoningState.enabled
+        ? "Reasoning on — applies on the next Eche reply."
+        : "Reasoning off — applies on the next Eche reply.";
+    } catch (error) {
+      echeReasoningState.enabled = prev;
+      reasoningNotice.textContent = (error && (error.detail || error.message)) || "Could not save reasoning setting.";
+    } finally {
+      reasoningSaving = false;
+      paintReasoning();
+    }
+  });
+
+  let echeModelState = { slot: "llamacpp", current: "", installed: true };
+  let modelSaving = false;
+
+  function syncModelSaveBtn() {
+    const picked = String(modelPicker.value || "").trim();
+    modelSaveBtn.disabled = modelSaving || !echeModelState.installed || !picked || picked === echeModelState.current;
+  }
+
+  async function loadEcheModels(refresh = false) {
+    modelRefreshBtn.disabled = true;
+    try {
+      const data = await modelPicker.load(
+        async () => {
+          const res = await api.echeModels({ refresh });
+          echeModelState = {
+            slot: (res && res.slot) || "llamacpp",
+            current: String((res && res.current) || "").trim(),
+            installed: !(res && res.installed === false),
+          };
+          modelBadge.textContent = (res && res.slot_label) || echeModelState.slot;
+          modelCurrent.textContent = echeModelState.current ? `Current: ${echeModelState.current}` : "Current: none saved";
+          if (res && res.restart_notice) modelNotice.textContent = res.restart_notice;
+          return res;
+        },
+        echeModelState.current,
+        { fallbackNote: "Could not load Eche models." },
+      );
+      if (data && data.current) {
+        modelPicker.value = data.current;
+      }
+    } finally {
+      modelRefreshBtn.disabled = false;
+      syncModelSaveBtn();
+    }
+  }
+
+  modelPicker.node.addEventListener("change", syncModelSaveBtn);
+  modelRefreshBtn.addEventListener("click", () => loadEcheModels(true));
+  modelSaveBtn.addEventListener("click", async () => {
+    const picked = String(modelPicker.value || "").trim();
+    if (!picked || modelSaving) return;
+    modelSaving = true;
+    syncModelSaveBtn();
+    modelNotice.textContent = "Saving model…";
+    try {
+      const res = await api.echeSetModel(picked, echeModelState.slot);
+      echeModelState.current = (res && res.current) || picked;
+      modelCurrent.textContent = `Current: ${echeModelState.current}`;
+      const isRunning = !!(res && res.running);
+      modelNotice.textContent = isRunning
+        ? "Saved — restart Eche to apply."
+        : `Saved — ${(res && res.notice) || "applies on the next Eche start"}.`;
+    } catch (error) {
+      modelNotice.textContent = (error && (error.detail || error.message)) || "Could not save Eche model.";
+    } finally {
+      modelSaving = false;
+      syncModelSaveBtn();
+    }
+  });
+
+  screen.append(feedBox);
+  const verSummaryText = el("span", { class: "eche-ver-summary-text", text: "Version & rollback" });
+  const verDetails = el("details", { class: "eche-versions-fold" }, [
+    el("summary", { class: "eche-ver-summary" }, [verSummaryText]),
+    verBox,
+  ]);
+  screen.append(verDetails, danger);
   parent.append(screen);
 
   let stopped = false;
@@ -98,8 +274,8 @@ export function mountEche(parent, { api }) {
   function disarm() {
     armed = "";
     clearTimeout(armTimer);
-    runBtn.textContent = "Run";
-    stopBtn.textContent = "Stop";
+    runBtn.textContent = "Run Eche";
+    stopBtn.textContent = "Stop Eche";
   }
 
   function paint(s) {
@@ -107,6 +283,8 @@ export function mountEche(parent, { api }) {
     const state = (s && s.state) || "stopped";
     dot.className = `eche-dot ${state}`;
     word.textContent = WORDS[state] || state;
+    pill.className = `eche-pill ${state}`;
+    pill.textContent = WORDS[state] || state;
     detail.textContent = (s && s.detail) || "";
     version.textContent = s && s.commit ? `Version ${s.commit}` : "";
     runBtn.disabled = busy || !(s && s.can_run);
@@ -121,6 +299,8 @@ export function mountEche(parent, { api }) {
     } catch (error) {
       dot.className = "eche-dot error";
       word.textContent = "Can't read Eche status";
+      pill.className = "eche-pill error";
+      pill.textContent = "Unknown";
       detail.textContent = (error && error.message) || "";
     }
     if (!stopped) timer = setTimeout(refresh, POLL_MS);
@@ -271,6 +451,7 @@ export function mountEche(parent, { api }) {
       el("div", { class: "eche-word eche-ver-name", text: cur ? label(cur) : "Eche is not installed" }),
       el("div", { class: "eche-detail", text: cur && cur.subject ? cur.subject : "" }),
     );
+    verSummaryText.textContent = cur ? "Version & rollback · " + label(cur) : "Version & rollback";
     const prev = d.previous;
     verPrev.hidden = !prev;
     verPrev.disabled = verBusy || !prev || !!prev.blocked;
@@ -443,7 +624,11 @@ export function mountEche(parent, { api }) {
     pressSwitch("pick", sel.commit || sel.short, verSwitch);
   });
 
+  resetBtn.addEventListener("click", () => openResetMemory(resetBtn, note));
+
   refresh();
+  loadEcheModels(false);
+  loadEcheReasoning();
   pollFeed();
   loadVersions(false);
   return {
@@ -455,6 +640,50 @@ export function mountEche(parent, { api }) {
       clearTimeout(verPoll);
       clearTimeout(verArmTimer);
       verSelect.closeMenu();
+      modelPicker.closeMenu();
     },
   };
+}
+
+// Reset memory is destructive, so it asks the user to type RESET, like the desktop Eche tab.
+// The phone server has no reset-memory route yet (only status / run / stop / feed / versions),
+// so a confirmed reset reports that instead of pretending it worked.
+function openResetMemory(anchor, note) {
+  const layer = el("div", { class: "confirm-layer eche-reset-layer" });
+  const dialog = el("div", { class: "confirm eche-reset-dialog", role: "alertdialog" });
+  dialog.setAttribute("aria-modal", "true");
+  const input = el("input", { type: "text", class: "eche-reset-input", autocomplete: "off", autocapitalize: "characters", placeholder: "RESET", "aria-label": "Type RESET to confirm" });
+  const cancel = el("button", { type: "button", class: "btn", text: "Cancel" });
+  const ok = el("button", { type: "button", class: "btn danger", text: "Reset memory" });
+  ok.disabled = true;
+  const shut = () => {
+    layer.remove();
+    document.removeEventListener("keydown", onKey);
+    anchor.focus();
+  };
+  const onKey = (event) => {
+    if (event.key === "Escape") shut();
+  };
+  input.addEventListener("input", () => {
+    ok.disabled = input.value.trim() !== "RESET";
+  });
+  cancel.addEventListener("click", shut);
+  ok.addEventListener("click", () => {
+    if (input.value.trim() !== "RESET") return;
+    shut();
+    note.textContent = "Reset memory isn't available from the phone yet. Use Reset memory on the desktop Eche tab.";
+  });
+  layer.addEventListener("click", (event) => {
+    if (event.target === layer) shut();
+  });
+  dialog.append(
+    el("h2", { text: "Reset Eche's memory?" }),
+    el("p", { text: "This clears what Eche remembers from its chats and cannot be undone. Type RESET to confirm." }),
+    input,
+    el("div", { class: "confirm-actions" }, [cancel, ok]),
+  );
+  layer.append(dialog);
+  document.body.append(layer);
+  document.addEventListener("keydown", onKey);
+  input.focus();
 }

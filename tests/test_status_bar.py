@@ -57,10 +57,10 @@ def test_snapshot_and_summary(tmp_path, monkeypatch):
     assert session.calls[0][1].endswith("/api/ps")
     line, tip = status_probe.summary(snap)
     assert "llama-server atomic-inkling-2-mini :8081" in line and "Ollama qwen3:8b 16.3 GB" in line
-    assert "bridge 1 waiting" in line and "wh_audio_dbg.py" in line and "VRAM 22.9 GB used" in line
+    assert "bridge 1 waiting" in line and "wh_audio_dbg.py" in line and "VRAM" not in line  # VRAM moved to the Resources tab
     assert "(Ollama)" not in line and "Ollama" in tip  # Ollama's own runner is in the tooltip, not the line
     idle, _ = status_probe.summary({"gpu_used_gb": 2.4})
-    assert idle.startswith("Idle") and "VRAM 2.4 GB" in idle
+    assert idle.startswith("Idle") and "VRAM" not in idle
 
 
 def test_summary_shows_gpu_jobs():
@@ -95,7 +95,9 @@ def test_status_endpoint_and_window_label(qtbot, tmp_path, monkeypatch):
         assert {"llama", "ollama", "queue", "bridge_waiting", "external"} <= set(snap)
         label = window.status_label
         assert window._status_timer.isActive() and window._status_timer.interval() <= 5000
-        qtbot.waitUntil(lambda: "outside" in label.text() or "Idle" in label.text(), timeout=5000)
+        # redesign: the process line is no longer shown as text; it is kept in the label's tooltip
+        qtbot.waitUntil(lambda: "outside" in label.toolTip() or "Idle" in label.toolTip(), timeout=5000)
+        assert label.text() == ""
         assert not label.isHidden()
         window.close()
     finally:

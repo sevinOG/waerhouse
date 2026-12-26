@@ -24,7 +24,7 @@ def test_lab_tab_is_between_models_and_settings(qtbot):
     tabs = window.findChild(QTabWidget, "mainTabs")
     labels = [tabs.tabText(i) for i in range(tabs.count())]
     assert labels[labels.index("Models") + 1] == "Lab"
-    assert labels[labels.index("Lab") + 1] == "Settings"
+    assert labels[labels.index("Lab") + 1] == "Resources"  # Resources tab sits between Lab and Settings
     assert TABS[4] == "lab"
     window.main_tabs.setCurrentWidget(window.lab_page)
     assert window._tab_key() == "lab"

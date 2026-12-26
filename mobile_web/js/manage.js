@@ -1,6 +1,7 @@
 import { el, icon } from "./dom.js";
 import { confirmChoice } from "./screens.js";
 import { state } from "./state.js";
+import { createModelSelect } from "./model_select.js";
 
 const MEDIA_TOOLS = new Set(["tool_media", "tool_audio"]);
 
@@ -339,7 +340,40 @@ export function mountAgentEditor(parent, hooks) {
   const name = el("input", { id: "agent-name", type: "text", maxlength: "80", autocomplete: "name", required: true });
   const personality = el("textarea", { id: "agent-personality", rows: "6", maxlength: "20000" });
   const provider = menuSelect("agent-provider");
-  const model = el("input", { id: "agent-model", type: "text", maxlength: "200", autocomplete: "off", placeholder: "grok-4" });
+  const model = createModelSelect({ id: "agent-model", emptyLabel: "Choose a model", emptyListNote: "No models found for this provider." });
+  const modelRefresh = el("button", { type: "button", class: "btn model-refresh-btn", text: "Refresh" });
+  const modelFieldWrap = el("div", { class: "model-select-wrap" }, [
+    el("div", { class: "model-select-row" }, [model.node, modelRefresh]),
+    model.note,
+  ]);
+  let lastModelProvider = "";
+  function loadAgentModels(providerId, selected) {
+    lastModelProvider = providerId || "";
+    if (!providerId) {
+      model.setModels([], selected || "", "Choose a provider to load models.");
+      return;
+    }
+    if (typeof hooks.onLoadModels !== "function") {
+      model.setModels([], selected || "", "");
+      return;
+    }
+    modelRefresh.disabled = true;
+    model.load(
+      () => hooks.onLoadModels(providerId, hooks.agentId || (loaded && loaded.id) || ""),
+      selected || "",
+      { fallbackNote: "Could not load models for this provider." },
+    ).finally(() => {
+      modelRefresh.disabled = false;
+    });
+  }
+  modelRefresh.addEventListener("click", () => {
+    loadAgentModels(provider.value, model.value);
+  });
+  provider.addEventListener("change", () => {
+    if (provider.value !== lastModelProvider) {
+      loadAgentModels(provider.value, "");
+    }
+  });
   const bridge = menuSelect("agent-bridge");
   const bridgeField = field("Grok Bot", bridge);
   const temperature = el("input", { id: "agent-temperature", type: "number", min: "0", max: "2", step: "0.1" });
@@ -492,6 +526,7 @@ export function mountAgentEditor(parent, hooks) {
     }
     syncBridge();
     syncMedia();
+    loadAgentModels(provider.value, agent.model || "");
     dirty = false;
   }
 
@@ -564,7 +599,7 @@ export function mountAgentEditor(parent, hooks) {
     field("Colour", colors),
     field("Provider", provider),
     bridgeField,
-    field("Model", model),
+    el("div", { class: "field" }, [el("span", { id: "agent-model-label", text: "Model" }), modelFieldWrap]),
     field("Temperature", temperature),
     field("Max tokens", maxTokens),
     field("Reply", reply),
@@ -614,6 +649,7 @@ export function mountAgentEditor(parent, hooks) {
     destroy() {
       alive = false;
       provider.closeMenu();
+      model.closeMenu();
       bridge.closeMenu();
       reply.closeMenu();
     },

@@ -201,7 +201,47 @@ def llama_bytes(gguf: str, mmproj: str, body: list) -> int:
     from waerhouse.gpu_budget import KV_OVERHEAD
 
     total = max(weights + kv, int(weights * KV_OVERHEAD)) + extra + COMPUTE_ALLOWANCE
+    offloaded = _moe_offloaded_bytes(header if 'header' in locals() else {}, weights, body)
+    if offloaded > 0:
+        total = max(extra + COMPUTE_ALLOWANCE, total - offloaded)
     return int(total)
+
+
+def _moe_offloaded_bytes(header: dict, weights: int, body: list) -> int:
+    """Bytes of MoE expert weights kept on CPU by --cpu-moe, --n-cpu-moe, or -ot ...ffn_.*_exps=CPU."""
+    if not body or weights <= 0:
+        return 0
+    try:
+        from waerhouse.runtime.gguf import moe_info
+
+        info = moe_info(header)
+        if info is None:
+            return 0
+        expert_total = int(weights * info.expert_share)
+        if expert_total <= 0:
+            return 0
+        if "--cpu-moe" in body or "-cmoe" in body:
+            return expert_total
+        ncpu_raw = _arg(body, "--n-cpu-moe", "-ncmoe")
+        if ncpu_raw:
+            n_cpu = max(0, int(ncpu_raw))
+            if n_cpu <= 0:
+                return 0
+            if info.moe_layers <= 0 or n_cpu >= info.moe_layers:
+                return expert_total
+            return int(round(expert_total * (n_cpu / float(info.moe_layers))))
+        ot_raw = _arg(body, "-ot", "--override-tensor")
+        if ot_raw and "exps=cpu" in ot_raw.lower():
+            hit = re.search(r"blk\\\.\(([^)]+)\)", ot_raw)
+            if not hit:
+                return expert_total
+            count = len([part for part in hit.group(1).split("|") if part.strip()])
+            if info.moe_layers <= 0 or count >= info.moe_layers:
+                return expert_total
+            return int(round(expert_total * (count / float(info.moe_layers))))
+    except Exception:
+        return 0
+    return 0
 
 
 def _torch_reserved() -> int:

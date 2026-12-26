@@ -62,7 +62,14 @@ export function authorName(author) {
 export function previewText(message) {
   if (!message) return "No messages yet";
   const who = authorName(message.author);
-  let text = String(message.text || "").replace(/\s+/g, " ").trim();
+  let text = String(message.text || "")
+    // Chat list previews are one plain line: drop markdown markers.
+    .replace(/```[a-z0-9_-]*\n?/gi, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$|[.,!?;:])/g, "$1$2")
+    .replace(/(^|\s)#{1,6}\s+/g, "$1")
+    .replace(/\s+/g, " ").trim();
   if (!text && message.attachments && message.attachments.length) {
     const att = message.attachments[0];
     text = att.kind === "image" ? "Image" : att.name || "File";

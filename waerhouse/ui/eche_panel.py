@@ -7,7 +7,10 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -148,6 +151,8 @@ class EchePanel(QWidget):
         self.platforms.setCurrentRow(0)
         self.platforms.setFixedWidth(160)
         root.addWidget(self.platforms)
+        # Only one platform today: the one-word sidebar wasted width, so it stays hidden (kept for tests/future).
+        self.platforms.setVisible(False)
 
         right = QWidget()
         column = QVBoxLayout(right)
@@ -157,10 +162,16 @@ class EchePanel(QWidget):
         self.dot.setObjectName("StatusDot")
         self.dot.setFixedSize(8, 8)
         self.title_dot = self.dot
-        self.run_btn = QPushButton("Run")
-        self.stop_btn = QPushButton("Stop")
+        self.run_btn = QPushButton("\u25b6  Run Eche")
+        self.run_btn.setObjectName("echeRun")
+        self.stop_btn = QPushButton("\u25a0  Stop Eche")
+        self.stop_btn.setObjectName("echeStop")
         self.backend_label = QLabel("Groq")
         self.backend_label.setObjectName("echeBackend")
+        self.reasoning_toggle = QCheckBox("Reasoning")
+        self.reasoning_toggle.setObjectName("echeQuickReasoning")
+        self.reasoning_toggle.setToolTip("Turn Eche's model thinking on or off. Applies on the next reply without restarting Eche.")
+        self.reasoning_toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.dm_btn = QPushButton("DM Eche")
         self.dm_btn.setObjectName("echeDm")
         self.dm_btn.setToolTip("Open a direct message with Eche.")
@@ -175,6 +186,7 @@ class EchePanel(QWidget):
         header.addWidget(self.run_btn)
         header.addWidget(self.stop_btn)
         header.addWidget(self.backend_label, 1)
+        header.addWidget(self.reasoning_toggle)
         header.addWidget(self.dm_btn)
         column.addLayout(header)
 
@@ -188,6 +200,8 @@ class EchePanel(QWidget):
         self.settings_form.provider.currentIndexChanged.connect(lambda _index: self._refresh_backend())
         self.settings_form.provider.currentIndexChanged.connect(lambda _index: self._fill_eche_models(False))
         self.settings_form.model.textChanged.connect(lambda _text: self._refresh_backend())
+        self.settings_form.reasoning.toggled.connect(lambda _checked: self._sync_quick_reasoning())
+        self.reasoning_toggle.toggled.connect(self._on_quick_reasoning)
         self.settings_form.refresh_models.clicked.connect(lambda: self._fill_eche_models(True))
         self._models_pending = None
         self._models_seq = 0
@@ -210,11 +224,54 @@ class EchePanel(QWidget):
         self.unifier_label = QLabel("")
         self.unifier_label.setObjectName("echeUnifier")
         self.unifier_label.setWordWrap(True)
-        for label in (
-            self.ready_label, self.guilds_label, self.latency_label, self.music_label,
-            self.gpu_label, self.gpu_holder_label, self.unifier_label,
-        ):
-            overview_col.addWidget(label)
+        cards = QGridLayout()
+        cards.setContentsMargins(0, 0, 0, 0)
+        cards.setHorizontalSpacing(12)
+        cards.setVerticalSpacing(12)
+        self.status_cards = {}
+        for col, (key, title, label) in enumerate((
+            ("discord", "DISCORD", self.ready_label),
+            ("guilds", "SERVERS", self.guilds_label),
+            ("latency", "LATENCY", self.latency_label),
+            ("music", "VOICE / MUSIC", self.music_label),
+        )):
+            card = QFrame()
+            card.setObjectName("echeStatusCard")
+            card.setProperty("card", "true")
+            box = QVBoxLayout(card)
+            box.setContentsMargins(14, 12, 14, 12)
+            box.setSpacing(6)
+            head = QLabel(title)
+            head.setObjectName("PanelTitle")
+            box.addWidget(head)
+            label.setObjectName(label.objectName() or f"echeCard_{key}")
+            label.setWordWrap(True)
+            label.setVisible(False)  # raw text kept for readers/tests; the card shows a friendly value
+            box.addWidget(label)
+            value = QLabel("\u2014")
+            value.setObjectName(f"echeCardValue_{key}")
+            value.setWordWrap(True)
+            box.addWidget(value)
+            self.__dict__.setdefault("_card_values", {})[key] = value
+            box.addStretch(1)
+            card.setMinimumHeight(84)
+            cards.addWidget(card, 0, col)
+            cards.setColumnStretch(col, 1)
+            self.status_cards[key] = card
+        overview_col.addLayout(cards)
+        gpu_card = QFrame()
+        gpu_card.setObjectName("echeGpuCard")
+        gpu_card.setProperty("card", "true")
+        gpu_box = QVBoxLayout(gpu_card)
+        gpu_box.setContentsMargins(14, 12, 14, 12)
+        gpu_box.setSpacing(6)
+        gpu_head = QLabel("GPU")
+        gpu_head.setObjectName("PanelTitle")
+        gpu_box.addWidget(gpu_head)
+        for label in (self.gpu_label, self.gpu_holder_label, self.unifier_label):
+            gpu_box.addWidget(label)
+        overview_col.addWidget(gpu_card)
+        self.status_cards["gpu"] = gpu_card
         actions_host = QWidget()
         actions = FlowLayout(actions_host)
         self.announce_btn = QPushButton("Announce…")
@@ -227,9 +284,31 @@ class EchePanel(QWidget):
         ):
             button.setToolTip(tip)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            actions.addWidget(button)
+            if button is not self.reset_btn:
+                actions.addWidget(button)
+        actions_title = QLabel("QUICK ACTIONS")
+        actions_title.setObjectName("PanelTitle")
+        overview_col.addSpacing(6)
+        overview_col.addWidget(actions_title)
         overview_col.addWidget(actions_host)
         overview_col.addStretch(1)
+        danger = QFrame()
+        danger.setObjectName("echeDangerZone")
+        danger_row = QHBoxLayout(danger)
+        danger_row.setContentsMargins(14, 10, 14, 10)
+        danger_text = QVBoxLayout()
+        danger_title = QLabel("Danger zone")
+        danger_title.setObjectName("echeDangerTitle")
+        danger_note = QLabel("Reset memory wipes Eche's conversation memory. It asks you to type RESET first.")
+        danger_note.setObjectName("Muted")
+        danger_note.setWordWrap(True)
+        danger_text.addWidget(danger_title)
+        danger_text.addWidget(danger_note)
+        danger_row.addLayout(danger_text, 1)
+        self.reset_btn.setParent(danger)
+        self.reset_btn.setObjectName("danger")
+        danger_row.addWidget(self.reset_btn)
+        overview_col.addWidget(danger)
 
         cogs_page = QWidget()
         cogs_col = QVBoxLayout(cogs_page)
@@ -309,6 +388,7 @@ class EchePanel(QWidget):
 
         self.subtabs = QTabWidget()
         self.subtabs.setObjectName("echeSubTabs")
+        self.subtabs.tabBar().setObjectName("subTabs")
         self.subtabs.addTab(overview, "Overview")
         self.subtabs.addTab(cogs_page, "Cogs")
         self.subtabs.addTab(settings_page, "Settings")
@@ -342,6 +422,19 @@ class EchePanel(QWidget):
         self._render_cogs([])
         fit_widgets(self)
 
+    def _sync_quick_reasoning(self) -> None:
+        checked = bool(self.settings_form.reasoning.isChecked())
+        self.reasoning_toggle.blockSignals(True)
+        try:
+            self.reasoning_toggle.setChecked(checked)
+        finally:
+            self.reasoning_toggle.blockSignals(False)
+
+    def _on_quick_reasoning(self, checked: bool) -> None:
+        key = self.settings_form.reasoning_key()
+        self.settings_form.set_reasoning_live(bool(checked))
+        self._setting(key, bool(checked))
+
     def _refresh_backend(self) -> None:
         form = self.settings_form
         backend = form._backend()
@@ -350,6 +443,7 @@ class EchePanel(QWidget):
         if model.lower() in {"no model saved"}:
             model = ""
         self.backend_label.setText(f"{label} · {model}" if model else label)
+        self._sync_quick_reasoning()
 
     def _fill_eche_models(self, refresh: bool = False) -> None:
         """Cache fill (refresh=False) or a network Refresh. Runs off the UI thread."""
@@ -500,6 +594,9 @@ class EchePanel(QWidget):
         else:
             mark = "○"
         tabs.setTabText(index, f"Eche {mark}")
+        rail = getattr(window, "nav_rail", None)
+        if rail is not None:
+            rail.sync()
 
     def _call(self, fn, note: str) -> None:
         window = self._window()
@@ -940,11 +1037,49 @@ class EchePanel(QWidget):
                 music=music,
             )
         )
+        if error:
+            state = "Error"
+        elif self._tab_ready:
+            state = "Online"
+        elif ready_text in (False, "False", "", None) and not status:
+            state = "Stopped"
+        else:
+            state = "Not ready"
+        color = SUCCESS_TEXT if self._tab_ready else (DANGER_TEXT if error else "")
         self.ready_label.setText(f"Ready: {ready_text}")
-        self.guilds_label.setText(f"Guilds: {guilds}")
-        self.latency_label.setText(f"Latency: {latency}")
-        self.music_label.setText(f"Music: {music}")
+        self.ready_state = state
+        guild_text = str(guilds).strip()
+        self.guilds_label.setText(f"Guilds: {guilds}" if guild_text else "Guilds: \u2014")
+        latency_text = str(latency).strip()
+        if latency_text:
+            try:
+                latency_text = f"{float(latency_text):.0f} ms"
+            except ValueError:
+                pass
+        self.latency_label.setText(f"Latency: {latency_text or chr(0x2014)}")
+        music_text = str(music).strip()
+        if music_text in ("True", "true"):
+            music_text = "Playing"
+        elif music_text in ("False", "false"):
+            music_text = "Idle"
+        self.music_label.setText(f"Music: {music_text or chr(0x2014)}")
+        self._paint_state_labels(state, color)
         self.sync_tab()
+
+    def _paint_state_labels(self, state: str, color: str) -> None:
+        values = getattr(self, "_card_values", {})
+        big = "font-size: 20px; font-weight: 700;"
+        if "discord" in values:
+            values["discord"].setText(state)
+            values["discord"].setStyleSheet(f"{big} color: {color};" if color else big)
+        for key, label in (("guilds", self.guilds_label), ("latency", self.latency_label), ("music", self.music_label)):
+            if key in values:
+                text = label.text().split(":", 1)[-1].strip() or "\u2014"
+                if key == "guilds" and text.isdigit():
+                    text = f"{text} guild" + ("" if text == "1" else "s")
+                values[key].setText(text)
+                values[key].setStyleSheet("font-size: 18px; font-weight: 600;")
+        self.ready_label.setToolTip(self.ready_label.text())
 
     def _note(self, text: str, chip: str = "chat") -> None:
         line = redact(" ".join(str(text or "").split()))

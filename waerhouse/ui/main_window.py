@@ -163,6 +163,56 @@ class Composer(QPlainTextEdit):
         self.setFocus()
 
 
+
+
+def _hard_breaks(src: str) -> str:
+    """Keep single line breaks inside a paragraph (chat text is written line by line)."""
+    out = []
+    fenced = False
+    lines = src.split("\n")
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("\x60\x60\x60", "~~~")):
+            fenced = not fenced
+            out.append(line)
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        if not fenced and line.strip() and nxt.strip() and not line.endswith("  "):
+            out.append(line + "  ")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def markdown_to_html(text: str) -> str:
+    """Chat message Markdown (bold, italics, lists, code, links) as safe rich text. Raw HTML is shown as text."""
+    src = str(text or "")
+    if not src.strip():
+        return ""
+    try:
+        from PySide6.QtGui import QTextDocument
+
+        doc = QTextDocument()
+        features = (QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                    | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        doc.setMarkdown(_hard_breaks(src), features)
+        html = doc.toHtml()
+        start = html.find("<body")
+        start = html.find(">", start) + 1 if start >= 0 else 0
+        end = html.rfind("</body>")
+        body = html[start:end if end > 0 else len(html)].strip()
+        body = body.replace("font-family:'monospace'", "font-family:'Consolas','DejaVu Sans Mono',monospace")
+        body = body.replace('color:#0000ff;', 'color:#a99ff7;')
+        return body or html_escape(src)
+    except Exception:
+        return html_escape(src).replace("\n", "<br>")
+
+
+def html_escape(text: str) -> str:
+    import html as _html
+
+    return _html.escape(str(text or ""), quote=False)
+
+
 def tool_line_html(text: str) -> str:
     """'*Bram* used *search*!' -> escaped HTML with the starred names in bold."""
     import html
@@ -330,8 +380,9 @@ class Bubble(QFrame):
             text = QLabel(tool_line_html(raw_text))
             text.setTextFormat(Qt.TextFormat.RichText)
         else:
-            text = QLabel(raw_text)
-            text.setTextFormat(Qt.TextFormat.PlainText)
+            text = QLabel(markdown_to_html(raw_text))
+            text.setTextFormat(Qt.TextFormat.RichText)
+            text.setOpenExternalLinks(False)
         text.setObjectName("toolLine" if kind == "tool" else "bubbleText")
         text.setWordWrap(True)
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -771,6 +822,18 @@ class AvatarCache:
         thread.start()
 
 
+class NoticeLabel(QLabel):
+    """Status label that tells the window when its text changes, so the notice bar can show or hide."""
+
+    on_text = None
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        super().setText(text)
+        callback = self.on_text
+        if callable(callback):
+            callback(text)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, client):
         super().__init__()
@@ -862,6 +925,10 @@ class MainWindow(QMainWindow):
         self.eche_panel.sync_tab()
         self.main_tabs.addTab(self.models_page, "Models")
         self.main_tabs.addTab(self.lab_page, "Lab")
+        from waerhouse.ui.resources_page import ResourcesPage
+
+        self.resources_page = ResourcesPage(self)
+        self.main_tabs.addTab(self.resources_page, "Resources")
         self.main_tabs.addTab(self.settings_page, "Settings")
         if self.trading_page is not None:
             self.main_tabs.addTab(self.trading_page, "Trading")
@@ -889,7 +956,26 @@ class MainWindow(QMainWindow):
         column.setSpacing(0)
         self.title_bar = WindowTitleBar(self)
         column.addWidget(self.title_bar)
-        column.addWidget(self.main_tabs, 1)
+        from waerhouse.ui.nav_rail import NavRail
+
+        body = QWidget()
+        body.setObjectName("windowBody")
+        body_row = QHBoxLayout(body)
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(0)
+        self.nav_rail = NavRail(self.main_tabs, body)
+        self.main_tabs.tabBar().hide()
+        # Hero moves from the (now hidden) tab corner into the side menu, so it stays reachable on every page.
+        self.main_tabs.setCornerWidget(None, Qt.Corner.TopRightCorner)
+        ask.setObjectName("askHero")
+        ask.setParent(self.nav_rail)
+        self.nav_rail.hero_slot.addWidget(ask)
+        body_row.addWidget(self.nav_rail)
+        body_row.addWidget(self.main_tabs, 1)
+        column.addWidget(body, 1)
+        self.nav_rail.rebuild()
+        self.nav_rail.status_card.clicked.connect(
+            lambda: self.main_tabs.setCurrentWidget(self.resources_page))
         self.setCentralWidget(shell)
         install_window_chrome(self)
         from waerhouse.ui.eche_drawer import EcheDrawer
@@ -908,11 +994,14 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self) -> None:
         """Always visible: what is running (llama-server, Ollama's model, GPU queue, bridge, outside processes).
         Asked from a background thread every few seconds; a slow answer is skipped, never waited for."""
-        self.status_label = QLabel("Checking what is running…")
+        self.status_label = NoticeLabel("")
         self.status_label.setObjectName("statusProcesses")
         self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.statusBar().addWidget(self.status_label, 1)
         self.statusBar().setSizeGripEnabled(False)
+        self.statusBar().setObjectName("noticeBar")
+        self.status_label.on_text = self._sync_notice_bar
+        self.statusBar().hide()
         self._status_thread: CallThread | None = None
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(self.STATUS_EVERY_MS)
@@ -1051,6 +1140,12 @@ class MainWindow(QMainWindow):
     def _tab_key(self) -> str:
         from waerhouse.main_agent.tab_guides import TABS
 
+        current = self.main_tabs.currentWidget()
+        for key, attr in (("chat", "chat_page"), ("agents", "agents_page"), ("eche", "eche_page"),
+                          ("models", "models_page"), ("lab", "lab_page"), ("settings", "settings_page"),
+                          ("resources", "resources_page"), ("trading", "trading_page")):
+            if current is not None and current is getattr(self, attr, None):
+                return key
         index = self.main_tabs.currentIndex()
         if 0 <= index < len(TABS):
             return TABS[index]
@@ -1176,6 +1271,14 @@ class MainWindow(QMainWindow):
         if page is not None:
             self.main_tabs.setCurrentWidget(page)
 
+    def _sync_notice_bar(self, text: str = "") -> None:
+        """The bottom bar only appears for a short notice (an error, Hero missing), never as a process log."""
+        bar = self.statusBar()
+        if str(text or "").strip():
+            bar.show()
+        else:
+            bar.hide()
+
     def _poll_status(self) -> None:
         if self._exit_requested or not callable(getattr(self.client, "status", None)):
             return
@@ -1192,8 +1295,22 @@ class MainWindow(QMainWindow):
 
         snap = snap if isinstance(snap, dict) else {}
         line, tip = summary(snap)
-        self.status_label.setText(line)
-        self.status_label.setToolTip(tip)
+        self._last_status_snap = snap
+        # The debug-style process line is no longer shown; it lives in the tooltip (and the runtime status card).
+        previous = getattr(self, "_status_line", None)
+        self._status_line = line
+        self.status_label.setToolTip((line + chr(10) + tip).strip() if tip else line)
+        if self.status_label.text() and self.status_label.text() == previous:
+            self.status_label.setText("")  # an old process line left over from before: clear it
+        rail = getattr(self, "nav_rail", None)
+        if rail is not None:
+            page = getattr(self, "resources_page", None)
+            resources = getattr(page, "last_snapshot", None)
+            try:
+                rail.status_card.update_from(snap, resources)
+            except Exception:
+                pass
+            rail.sync()
         self._apply_queue_extras(snap)
         self._paint_tray(snap)
 
@@ -1284,6 +1401,7 @@ class MainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.setObjectName("modelsTabs")
         self.models_tabs = tabs
+        tabs.tabBar().setObjectName("subTabs")
 
         binder = SettingsDialog(self.client, page, autoload=False)
         binder.hide()
@@ -1317,7 +1435,13 @@ class MainWindow(QMainWindow):
         local_save = QPushButton("Save")
         local_save.setObjectName("localModelsSave")
         local_save.clicked.connect(lambda _checked=False: binder.save_local_models(self.runtime_page.fields()))
-        local_layout.addWidget(local_save)
+        local_save.setMinimumWidth(120)
+        local_save.setMaximumWidth(160)
+        local_save_row = QHBoxLayout()
+        local_save_row.setContentsMargins(12, 6, 12, 10)
+        local_save_row.addStretch(1)
+        local_save_row.addWidget(local_save)
+        local_layout.addLayout(local_save_row)
 
         media_page = QWidget()
         media_page.setObjectName("mediaModelsPage")
@@ -1352,7 +1476,12 @@ class MainWindow(QMainWindow):
         media_save = QPushButton("Save")
         media_save.setObjectName("mediaModelsSave")
         media_save.clicked.connect(binder.save_media_models)
-        media_layout.addWidget(media_save)
+        media_save.setMinimumWidth(120)
+        media_save.setMaximumWidth(160)
+        media_save_row = QHBoxLayout()
+        media_save_row.addStretch(1)
+        media_save_row.addWidget(media_save)
+        media_layout.addLayout(media_save_row)
 
         binder.place_on_models(local_form, media_form, group_forms, storage_form)
         tabs.addTab(local_page, "Local runtime")
@@ -1376,6 +1505,7 @@ class MainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.setObjectName("settingsTabs")
         self.settings_tabs = tabs
+        tabs.tabBar().setObjectName("subTabs")
 
         binder = SettingsDialog(self.client, page, autoload=False)
         binder.hide()
@@ -1449,6 +1579,9 @@ class MainWindow(QMainWindow):
         binder.save_btn.clicked.connect(self.cloud_keys.save)
         save_row = QHBoxLayout()
         save_row.setContentsMargins(12, 0, 12, 12)
+        save_row.addStretch(1)
+        binder.save_btn.setMinimumWidth(120)
+        binder.save_btn.setMaximumWidth(160)
         save_row.addWidget(binder.save_btn)
         layout.addLayout(save_row)
         return page
@@ -1582,6 +1715,7 @@ class MainWindow(QMainWindow):
         self.attach.setVisible(False)
         self.attach_label = QLabel("")
         self.attach_label.setObjectName("Muted")
+        self.attach_label.setMinimumWidth(1)  # a long attachment note may be clipped instead of widening the window
         send = QPushButton("Send")
         send.setObjectName("sendButton")
         send.clicked.connect(self._send)
@@ -1617,7 +1751,7 @@ class MainWindow(QMainWindow):
     def _build_rail(self) -> QWidget:
         frame = QFrame()
         frame.setObjectName("Rail")
-        frame.setMinimumWidth(220)
+        frame.setMinimumWidth(180)  # narrow windows may squeeze the room rail; it opens at 260
         self.room_panel = frame
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -1777,6 +1911,8 @@ class MainWindow(QMainWindow):
             self.agent_list.setCurrentItem(restore_item)
         self.agent_list.blockSignals(False)
         self._paint_main_card(main_agent)
+        if self._on_agents_tab():
+            self._auto_select_agent()
         if self._rooms:
             self._show_room(self._rooms[restore])
         else:
@@ -2591,6 +2727,24 @@ class MainWindow(QMainWindow):
         self._agent_form = None
         self.agent_editor = None
 
+    def _auto_select_agent(self) -> None:
+        """Opening Agents with nothing shown picks the first agent, so the page is not a blank panel."""
+        if getattr(self, "_agent_form", None) is not None:
+            return
+        if self.agent_list.currentItem() is not None:
+            return
+        if self.agent_list.count() == 0:
+            return
+        item = self.agent_list.item(0)
+        agent_id = item.data(Qt.ItemDataRole.UserRole)
+        agent = next((row for row in self._agents if row.get("id") == agent_id), None)
+        if agent is None:
+            return
+        self._agent_nav_guard = True
+        self.agent_list.setCurrentItem(item)
+        self._agent_nav_guard = False
+        self._mount_agent_form(agent)
+
     def _on_main_tab_changed(self, index: int) -> None:
         if self._tab_guard:
             return
@@ -2628,6 +2782,8 @@ class MainWindow(QMainWindow):
                 self._mount_agent_form(current if current.get("id") else None, blank=not current.get("id"))
             form._hold_open = False
         self._tab_index = index
+        if self.main_tabs.currentWidget() is self.agents_page:
+            self._auto_select_agent()
         self._sync_ask_hero()
         drawer = getattr(self, "hero_drawer", None)
         if drawer is not None:

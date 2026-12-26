@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path
 
 REPO = "sevinOG/eche"
-COMMIT = "4e1d580ccd31c3fff854cbb6b4c9878a0feb6756"
+COMMIT = "7f3e574a9a1f35d077c0bea054232b7dab49b75f"
 SUBDIR = "eche_source"
 EXCLUDE = ["gui", "tests", "scripts", "*.bat", "build_exe.spec"]
 PIN_PATH = Path(__file__).resolve().parents[1] / "waerhouse" / "eche" / "pin.json"

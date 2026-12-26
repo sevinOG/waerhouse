@@ -847,3 +847,35 @@ def test_provider_change_fills_from_cache_and_refresh_is_off_thread(qtbot):
     dumped = json.dumps({"calls": [{k: v for k, v in row.items() if k != "key"} for row in client.calls]})
     # the UI keeps the typed key in the secret box only; the error label must not show it
     assert _FAKE_SECRET not in form.model_error.text()
+
+
+def test_reasoning_toggle_supports_llamacpp_and_quick_header_sync(qtbot):
+    form = EcheSettings()
+    qtbot.addWidget(form)
+    form.load({"provider_backend": "llamacpp", "llamacpp_model": "atomic_qwen4", "reasoning_ollama": ""})
+    assert form.reasoning.isHidden() is False
+    assert form.reasoning.isChecked() is False
+
+    form.reasoning.setChecked(True)
+    assert form.values() == {"reasoning_ollama": "1"}
+
+    # Switching to ollama keeps the shared reasoning_ollama value in sync
+    idx_ollama = form.provider.findData("ollama")
+    form.provider.setCurrentIndex(idx_ollama)
+    assert form.reasoning.isChecked() is True
+    assert form.values()["reasoning_ollama"] == "1"
+
+    # Quick header toggle on EchePanel saves live through client.eche_settings
+    client = _Quiet()
+    client.eche_calls = []
+    client.eche_settings = lambda changes: client.eche_calls.append(dict(changes)) or {"ok": True}
+    window = _window(qtbot, client)
+    panel = window.eche_panel
+    panel.settings_form.load({"provider_backend": "llamacpp", "llamacpp_model": "atomic_qwen4", "reasoning_ollama": "0"})
+    panel._refresh_backend()
+    assert panel.reasoning_toggle.isChecked() is False
+
+    panel.reasoning_toggle.setChecked(True)
+    qtbot.waitUntil(lambda: bool(client.eche_calls), timeout=3000)
+    assert client.eche_calls[-1] == {"reasoning_ollama": "1"}
+    assert panel.settings_form.reasoning.isChecked() is True

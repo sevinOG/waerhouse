@@ -93,7 +93,7 @@ def test_six_slots_show_the_matching_rows_and_send_only_edits(qtbot):
     form.provider.setCurrentIndex(form.provider.findData("xai"))
     assert form.xai_slot.isVisible()
     assert not form.model_key.isVisible()
-    assert not form.reasoning.isVisible()
+    assert form.reasoning.isVisible()
     assert not form.use_runtime.isEnabled()
     form.xai_slot.setText("xai-secret")
     assert form.xai_key.text() == "xai-secret"
@@ -115,7 +115,7 @@ def test_six_slots_show_the_matching_rows_and_send_only_edits(qtbot):
     form.show()
     form.provider.setCurrentIndex(form.provider.findData("meta"))
     assert form.model_key.isVisible()
-    assert not form.reasoning.isVisible()
+    assert form.reasoning.isVisible()
     form.model_key.setText("meta-secret")
     assert form.values()["meta_api_key"] == "meta-secret"
 
@@ -125,7 +125,7 @@ def test_six_slots_show_the_matching_rows_and_send_only_edits(qtbot):
     form.provider.setCurrentIndex(form.provider.findData("llamacpp"))
     assert not form.model_key.isVisible()
     assert not form.xai_slot.isVisible()
-    assert not form.reasoning.isVisible()
+    assert form.reasoning.isVisible()
     assert not form.use_runtime.isEnabled()
 
 

@@ -98,12 +98,15 @@ COLLAB_ALIASES = {"collab", "collaborative", "collaboration", "collaborative mod
 
 def _normalize_trading(current: dict) -> None:
     current["trading_enabled"] = bool(current.get("trading_enabled"))
-    for key in ("trading_feed_dir", "trading_status_path", "trading_events_path", "trading_bots_dir"):
+    for key in (
+        "trading_feed_dir",
+        "trading_status_path",
+        "trading_events_path",
+    ):
         current[key] = str(current.get(key) or "").strip()
-    current["ai_picker_grokbot_bridge"] = bool(current.get("ai_picker_grokbot_bridge"))
     raw_features = current.get("features")
     feats = dict(raw_features) if isinstance(raw_features, dict) else {}
-    current["features"] = {"trading": bool(feats.get("trading", False))}
+    current["features"] = {"trading": bool(feats.get("trading")) or current["trading_enabled"]}
 
 
 def _normalize_mobile(base: dict) -> None:
@@ -723,10 +726,6 @@ class Store:
             "trading_feed_dir": str(Path.home() / "trading_feed") if os.name == "nt" else "",
             "trading_status_path": "",
             "trading_events_path": "",
-            # AI picker: trading_bots root (memecoin_pilot/ai_picker_settings.json lives under it).
-            "trading_bots_dir": "",
-            # Route the picker prompt to a Grok Bot bridge agent when provider is grokbot. Off.
-            "ai_picker_grokbot_bridge": False,
         }
         base.update({k: v for k, v in data.items() if k in base or k == "data_dir_note"})
         base["allow_remote"] = bool(base.get("allow_remote"))
@@ -951,8 +950,6 @@ class Store:
                 "trading_feed_dir",
                 "trading_status_path",
                 "trading_events_path",
-                "trading_bots_dir",
-                "ai_picker_grokbot_bridge",
             ):
                 if key in updates:
                     current[key] = updates[key]

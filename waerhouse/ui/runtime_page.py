@@ -7,6 +7,9 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
+
+from waerhouse.ui.theme import SUCCESS_TEXT, TEXT_MUTED
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QHeaderView,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -204,9 +208,15 @@ class RuntimePage(QWidget):
         root.setSpacing(12)
 
         table_card, table_box = _card("Models")
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 8)
         self.table.setObjectName("runtimeModels")
-        self.table.setHorizontalHeaderLabels(["Alias", "Size", "Source", "mmproj", "Est. VRAM", ""])
+        self.table.setHorizontalHeaderLabels(["Alias", "Size", "Source", "mmproj", "Est. VRAM", "Status", "Load", ""])
+        self._loaded: dict[str, dict] = {}
+        self._busy_alias = ""
+        from PySide6.QtCore import QTimer
+        self._loaded_timer = QTimer(self)
+        self._loaded_timer.setInterval(4000)
+        self._loaded_timer.timeout.connect(self._refresh_loaded)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setMinimumWidth(0)
@@ -214,8 +224,14 @@ class RuntimePage(QWidget):
         self.table.horizontalHeader().setMinimumSectionSize(16)
         self.table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # full model names, never cut off
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         table_box.addWidget(self.table)
         row = QHBoxLayout()
         self.refresh_btn = QPushButton("Refresh")
@@ -437,10 +453,140 @@ class RuntimePage(QWidget):
                 item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.table.setItem(index, column, item)
+            alias = str(row.get("alias") or "")
+            item = self.table.item(index, 0)
+            if item is not None:
+                item.setToolTip(alias)
+            self.table.setItem(index, 5, QTableWidgetItem(""))
+            self.table.setCellWidget(index, 6, self._load_cell(index, row))
             if str(row.get("source") or "") == "ollama" or row.get("read_only"):
-                self.table.setCellWidget(index, 5, self._row_actions(index, row))
+                self.table.setCellWidget(index, 7, self._row_actions(index, row))
             else:
-                self.table.removeCellWidget(index, 5)
+                self.table.removeCellWidget(index, 7)
+        self._refresh_loaded()
+        rows_height = self.table.horizontalHeader().sizeHint().height() + 4
+        for r in range(self.table.rowCount()):
+            rows_height += max(self.table.rowHeight(r), 34)
+        self.table.setMinimumHeight(max(120, rows_height))
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._loaded_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._loaded_timer.stop()
+        super().hideEvent(event)
+
+    @staticmethod
+    def _loaded_now() -> dict[str, dict]:
+        """Alias (lower case) -> llama-server status row, for models this app has loaded."""
+        found: dict[str, dict] = {}
+        try:
+            from waerhouse.providers import llamacpp_server as ls
+
+            for row in ls.get_manager().status() or []:
+                if isinstance(row, dict) and row.get("loaded") and row.get("model"):
+                    found[str(row["model"]).lower()] = dict(row)
+        except Exception:
+            pass
+        return found
+
+    def _refresh_loaded(self) -> None:
+        if not self._alive():
+            return
+        self._loaded = self._loaded_now()
+        for index, row in enumerate(self._rows):
+            if index >= self.table.rowCount():
+                break
+            alias = str(row.get("alias") or "")
+            status = self._loaded.get(alias.lower())
+            cell = self.table.item(index, 5)
+            if cell is not None:
+                if self._busy_alias and self._busy_alias == alias:
+                    cell.setText("Working\u2026")
+                elif status:
+                    port = str(status.get("port") or "")
+                    cell.setText(f"\u25cf Loaded{(' :' + port) if port else ''}")
+                    cell.setForeground(QColor(SUCCESS_TEXT))
+                else:
+                    cell.setText("On disk")
+                    cell.setForeground(QColor(TEXT_MUTED))
+            button = self.table.findChild(QPushButton, f"loadModel_{index}")
+            if button is not None:
+                button.setText("Unload" if status else "Load")
+                button.setEnabled(not self._busy_alias)
+
+    def _load_cell(self, index: int, row: dict) -> QWidget:
+        box = QWidget()
+        layout = QHBoxLayout(box)
+        layout.setContentsMargins(4, 2, 4, 2)
+        button = QPushButton("Load")
+        button.setObjectName(f"loadModel_{index}")
+        alias = str(row.get("alias") or "")
+        button.setToolTip(f"Load {alias} into llama-server, or unload it if it is loaded.")
+        button.clicked.connect(lambda _checked=False, row_index=index: self._toggle_load(row_index))
+        layout.addWidget(button)
+        return box
+
+    def _toggle_load(self, index: int) -> None:
+        if index < 0 or index >= len(self._rows) or self._busy_alias:
+            return
+        row = self._rows[index]
+        alias = str(row.get("alias") or "")
+        if not alias:
+            return
+        unload = alias.lower() in self._loaded
+        self._busy_alias = alias
+        self.status.setText(f"{'Unloading' if unload else 'Loading'} {alias}\u2026")
+        self._refresh_loaded()
+
+        def work():
+            if unload:
+                from waerhouse.providers import llamacpp_server as ls
+
+                stopped = 0
+                for srv in ls.get_manager().running():
+                    if srv.serves(alias):
+                        stopped += 1 if srv.stop("unloaded from the Models tab") else 0
+                return {"alias": alias, "unload": True, "stopped": stopped}
+            from waerhouse.providers.llamacpp import LlamaCppProvider
+
+            profile = {}
+            lister = getattr(self.client, "list_providers", None)
+            if callable(lister):
+                try:
+                    for item in lister() or []:
+                        if isinstance(item, dict) and item.get("kind") == "llamacpp":
+                            profile = item
+                            break
+                except Exception:
+                    profile = {}
+            import requests
+
+            provider = LlamaCppProvider(
+                requests.Session(), base_url=str(profile.get("base_url") or "") or None,
+                models_dir=str(profile.get("models_dir") or ""),
+                launch_dir=str(profile.get("launch_dir") or ""),
+                provider_id=str(profile.get("id") or "llamacpp"),
+                server_path=str(profile.get("server_path") or ""),
+            )
+            srv = provider._ensure_server(alias)
+            return {"alias": alias, "unload": False, "started": srv is not None}
+
+        def done(payload):
+            self._busy_alias = ""
+            payload = payload or {}
+            if payload.get("_error"):
+                self.status.setText(str(payload.get("_error")))
+            elif payload.get("unload"):
+                self.status.setText(f"Unloaded {alias}." if payload.get("stopped") else f"{alias} was not loaded.")
+            elif payload.get("started"):
+                self.status.setText(f"Loaded {alias}.")
+            else:
+                self.status.setText(f"{alias} could not be loaded here (an outside llama-server may own the port).")
+            self._refresh_loaded()
+
+        self._run(work, done)
 
     def _row_actions(self, index: int, row: dict) -> QWidget:
         box = QWidget()

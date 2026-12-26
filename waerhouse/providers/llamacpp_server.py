@@ -311,6 +311,28 @@ def _port(base_url: str) -> int:
         return 8081
 
 
+def _gpu_budget_bytes(settings: dict | None = None) -> int:
+    """Usable VRAM budget in bytes for MoE offload sizing. Uses the active scheduler budget when available."""
+    try:
+        from waerhouse import gpu_scheduler
+
+        sched = gpu_scheduler._SINGLETON
+        if sched is not None and getattr(sched, "budget", None) is not None:
+            usable = int(sched.budget.usable)
+            if usable > 0:
+                return usable
+    except Exception:
+        pass
+    try:
+        from waerhouse.gpu_budget import VramBudget
+
+        cfg = settings or {}
+        total = cfg.get("gpu_vram_total_gb") or None
+        reserve = cfg.get("gpu_reserve_gb")
+        return int(VramBudget(total_gb=total, reserve_gb=reserve).usable)
+    except Exception:
+        return 20 * (1024 ** 3)
+
 def _root(base_url: str) -> str:
     return f"http://127.0.0.1:{_port(base_url)}"
 
@@ -416,23 +438,53 @@ class ManagedServer:
             if self.running():
                 self.wait_drained()
                 self.stop(f"switching to {launch.alias}")
-            from waerhouse.runtime.config import RuntimeConfig, launch_args, probe_flags
+            from waerhouse.runtime.config import RuntimeConfig, launch_args, moe_offload_args, probe_flags
+            from waerhouse.runtime.gguf import plan_moe_offload
 
+            raw_settings: dict = {}
             try:
                 from waerhouse.store import Store
 
-                cfg = RuntimeConfig.from_settings(Store().settings())
+                raw_settings = dict(Store().settings() or {})
+                cfg = RuntimeConfig.from_settings(raw_settings)
             except Exception:
                 cfg = RuntimeConfig()
             flags = probe_flags(exe)
+            budget_bytes = _gpu_budget_bytes(raw_settings)
             plans = [{"fa": None, "kv": None}]
             last: LlamaCppStartError | None = None
             for index, plan in enumerate(plans):
                 if index == 1:
                     _log("llama-server-retry", model=launch.alias)
+                fa_eff = (plan["fa"] if plan["fa"] is not None else cfg.flash_attn).strip().lower()
+                kv_eff = (plan["kv"] if plan["kv"] is not None else cfg.kv_type).strip().lower()
+                if not (fa_eff == "on" and flags.fa):
+                    kv_eff = "f16"
+                moe_plan = plan_moe_offload(
+                    launch.gguf, mmproj=getattr(launch, "mmproj", ""),
+                    ctx=int(ctx), kv_type=kv_eff, budget_bytes=budget_bytes, ngl=int(ngl),
+                )
+                if moe_plan is not None and moe_plan.n_cpu_moe > 0:
+                    moe_flags = moe_offload_args(moe_plan, flags)
+                    _log(
+                        "llama-server-moe-offload",
+                        model=launch.alias,
+                        arch=moe_plan.info.arch,
+                        experts=moe_plan.info.expert_count,
+                        moe_layers=moe_plan.info.moe_layers,
+                        cpu_moe_layers=moe_plan.n_cpu_moe,
+                        gpu_moe_layers=moe_plan.gpu_moe_layers,
+                        all_experts_cpu=moe_plan.all_experts_cpu,
+                        flags=" ".join(moe_flags) or "unsupported",
+                        full_gb=round(moe_plan.full_gpu_bytes / (1024 ** 3), 2),
+                        gpu_gb=round(moe_plan.estimated_gpu_bytes / (1024 ** 3), 2),
+                        cpu_gb=round(moe_plan.offloaded_bytes / (1024 ** 3), 2),
+                        budget_gb=round(moe_plan.budget_bytes / (1024 ** 3), 2),
+                    )
                 body = launch_args(
                     launch, cfg, flags, port=_port(base_url), ctx=int(ctx), ngl=int(ngl),
                     parallel=max(1, int(parallel)), fa_override=plan["fa"], kv_override=plan["kv"],
+                    moe_plan=moe_plan,
                 )
                 special = any(flag in body for flag in ("-fa", "-ctk", "-ctv"))
                 try:

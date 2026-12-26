@@ -64,13 +64,16 @@ def test_tabs_and_the_main_card_sit_in_the_top_left(qtbot):
     window = _window(qtbot)
     tabs = window.findChild(QTabWidget, "mainTabs")
     assert tabs is window.main_tabs
-    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Chat", "Agents", "Eche ○", "Models", "Lab", "Settings"]
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Chat", "Agents", "Eche ○", "Models", "Lab", "Resources", "Settings"]
     assert tabs.cornerWidget(Qt.Corner.TopLeftCorner) is None
     corner = tabs.cornerWidget(Qt.Corner.TopRightCorner)
-    assert corner is window.ask_hero
-    assert corner.objectName() == "askHero" and corner.text() == "Hero"
-    assert corner.toolTip() == "Ask Hero about this tab (Ctrl+0)"
-    assert corner.isVisible()  # the first tab is Chat
+    assert corner is None  # redesign: top tabs hidden, Hero lives in the left side menu
+    assert window.ask_hero.parentWidget() is window.nav_rail
+    assert window.main_tabs.tabBar().isHidden()
+    assert [b.label for b in window.nav_rail.items.values()][:4] == ["Chat", "Agents", "Eche", "Resources"]
+    assert window.ask_hero.objectName() == "askHero" and window.ask_hero.text() == "Hero"
+    assert window.ask_hero.toolTip() == "Ask Hero about this tab (Ctrl+0)"
+    assert window.ask_hero.isVisible()  # the first page is Chat
     assert window.main_card.objectName() == "heroTile"
     assert window.agents_page.layout().itemAt(0).widget() is window.main_card
     assert window.status_label.parent() is window.statusBar()

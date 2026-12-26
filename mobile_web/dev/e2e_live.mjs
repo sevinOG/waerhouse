@@ -56,6 +56,8 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector(".banner")?.classList.contains("show"));
     await shot(page, "mobile_e2e_chats.png");
 
+    // Agents lives under More in the 5-slot bottom bar.
+    await page.getByRole("link", { name: "More" }).click();
     await page.getByRole("link", { name: "Agents" }).click();
     await page.getByRole("heading", { name: "Agents" }).waitFor();
     await page.getByText("Idle", { exact: true }).waitFor();
