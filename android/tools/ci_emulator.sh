@@ -44,6 +44,8 @@ adb wait-for-device
 adb shell input keyevent KEYCODE_WAKEUP || true
 adb shell wm dismiss-keyguard || true
 adb shell settings put secure autofill_service null || true
+# Pixel Launcher ANR dialogs ("isn't responding") steal window focus from the shell.
+adb shell settings put global hide_error_dialogs 1 || true
 adb reverse tcp:8765 tcp:8765
 
 set +e
