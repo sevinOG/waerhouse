@@ -49,6 +49,26 @@ def _set_job(host, **fields) -> None:
         job.update(fields)
 
 
+def _is_up_to_date(job: dict) -> bool:
+    text = f"{job.get('error') or ''} {job.get('line') or ''}".lower()
+    return "already up to date" in text
+
+
+def _failure_path(home: Path) -> Path:
+    return Path(home) / "app_update" / "dismissed_failure.txt"
+
+
+def _failure_key(job: dict) -> str:
+    return str(job.get("error") or job.get("line") or "failed").strip()
+
+
+def _failure_dismissed(home: Path, job: dict) -> bool:
+    try:
+        return _failure_path(home).read_text(encoding="utf-8").strip() == _failure_key(job)
+    except OSError:
+        return False
+
+
 def banner_state(host=None, *, fetch=None, refresh: bool = False, home: Path | None = None,
                  root: Path | None = None) -> dict:
     home = Path(home) if home is not None else _home(host)
@@ -57,9 +77,26 @@ def banner_state(host=None, *, fetch=None, refresh: bool = False, home: Path | N
     busy = jobs_running(host)
     prev = previous_id(home)
     can_rollback = bool(prev and (versions_dir(home) / prev).is_dir())
-    show = bool(check.get("show")) and job.get("phase") not in {"running"}
-    if job.get("phase") == "running":
+    phase = str(job.get("phase") or "idle")
+    # Pressing Update when nothing newer exists ends the job with "already up to
+    # date". That is not a failure worth a banner, and it used to pin the banner
+    # open (with Roll back, Update and Dismiss) on every load until a restart.
+    noop = phase == "failed" and _is_up_to_date(job)
+    show = bool(check.get("show")) and phase != "running"
+    if phase == "running":
         show = True
+    if noop:
+        job = {"phase": "idle", "line": "", "error": "", "result": None}
+        phase = "idle"
+    failed = phase == "failed"
+    if failed and _failure_dismissed(home, job):
+        failed = False
+        job = {"phase": "idle", "line": "", "error": "", "result": None}
+    if failed:
+        show = True
+    # Roll back only makes sense right after an update: the running version is the
+    # one the updater installed and a previous snapshot exists.
+    rollback_ok = bool(can_rollback and current_id(home))
     return {
         "available": bool(check.get("available")),
         "show": show,
@@ -71,7 +108,8 @@ def banner_state(host=None, *, fetch=None, refresh: bool = False, home: Path | N
         "source": check.get("source") or "",
         "quiet": bool(check.get("quiet")),
         "busy": busy,
-        "can_rollback": can_rollback,
+        "can_rollback": rollback_ok,
+        "failed": failed,
         "current_id": current_id(home),
         "job": job,
         "message": _message(check, job, busy),
@@ -97,6 +135,17 @@ def dismiss(host=None, *, home: Path | None = None) -> dict:
     state = banner_state(host, home=home)
     latest = state.get("latest") or state.get("latest_commit") or ""
     dismiss_version(home, latest)
+    job = job_status(host)
+    if str(job.get("phase") or "") == "failed":
+        # Remember that this failure was dismissed, and clear it so it does not
+        # come back on the next poll or reload.
+        try:
+            path = _failure_path(home)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(_failure_key(job) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        _set_job(host, phase="idle", line="", error="", result=None)
     return banner_state(host, home=home)
 
 
@@ -146,6 +195,10 @@ def start_update(host, *, confirm: bool = False, fetch=None, download=None, pip=
             return
         _set_job(host, phase="done", line="Restarting to finish the update.", result=result)
 
+    try:
+        _failure_path(home).unlink()
+    except OSError:
+        pass
     threading.Thread(target=run, name="waerhouse-app-update", daemon=True).start()
     return job_status(host)
 

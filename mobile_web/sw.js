@@ -1,11 +1,12 @@
 /* App shell only. API calls are never intercepted and never cached. */
 
-const CACHE = "waerhouse-shell-v22";
+const CACHE = "waerhouse-shell-v24";
 const SHELL = [
   "/",
   "/index.html",
   "/css/app.css",
   "/js/main.js",
+  "/js/keyboard.js",
   "/js/manage.js",
   "/js/model_select.js",
   "/js/screens.js",

@@ -83,7 +83,11 @@ class UpdateBanner(QWidget):
         self._state = state
         job = state.get("job") or {}
         phase = str(job.get("phase") or "idle")
-        show = bool(state.get("show")) or phase in {"running", "failed"}
+        failed_text = f"{job.get('error') or ''} {job.get('line') or ''}".lower()
+        # "Already up to date" is not a failure; a dismissed failure stays hidden.
+        failed = phase == "failed" and "already up to date" not in failed_text and state.get("failed") is not False
+        running = phase == "running"
+        show = running or (bool(state.get("show")) and bool(state.get("available"))) or failed
         self.setVisible(show)
         if not show:
             return
@@ -91,10 +95,9 @@ class UpdateBanner(QWidget):
         if not message and state.get("latest"):
             message = f"Update available: {state.get('latest')}"
         self.label.setText(message)
-        running = phase == "running"
         busy = bool(state.get("busy"))
         self.update_btn.setEnabled(not running and not busy and bool(state.get("available")))
-        self.update_btn.setVisible(phase != "failed" or bool(state.get("available")))
+        self.update_btn.setVisible(bool(state.get("available")) or running)
         self.update_btn.setText("Updating…" if running else "Update")
         self.rollback_btn.setVisible(bool(state.get("can_rollback")) and not running)
         self.dismiss_btn.setEnabled(not running)
