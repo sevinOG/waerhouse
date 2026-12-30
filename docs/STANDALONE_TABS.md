@@ -36,7 +36,7 @@ or by setting `Extension.standalone = {...}` in its Python entry point:
     "launch": ["{pythonw}", "{dir}/launch_trade.pyw"],
     "cwd": "{dir}",
     "detect": ["{dir}/launch_trade.pyw"],
-    "repo": "owner/private-app",
+    "repo": "sevinOG/trade",
     "private": true,
     "install_url": ""
   }
@@ -108,3 +108,23 @@ pipes of the process it starts itself, so replacing (stop, then hand over) is th
 Not changed: Eche itself (VERSION stays 2.2.0). Known limitation: the window's Settings →
 Updates can update Eche's program files. Updates of the managed install should be done from
 Waerhouse.
+
+## One-click GitHub installer, adoption, and migration
+
+Public GitHub standalone apps (such as `sevinOG/trade` and `sevinOG/media`) can be installed
+directly inside Waerhouse without opening a browser or running `.bat` files:
+
+- **One-click install:** clicking **Install <App>** in the drag-out dialog, the extension's offline
+  page, or the migration banner resolves the latest commit on the public repo, verifies the commit
+  zip archive, extracts it into `<WAERHOUSE_HOME>/apps/<id>/app`, creates an isolated venv at
+  `<WAERHOUSE_HOME>/apps/<id>/.venv`, installs the package with hidden-console spawns, and writes
+  `<WAERHOUSE_HOME>/extensions/<id>/extension.json`.
+- **Private repos:** when `private: true`, one-click install is disabled and Waerhouse falls back
+  to **Open download page**.
+- **Existing-install adoption:** before downloading, Waerhouse checks `<ID>_APP_DIR` (e.g.
+  `TRADE_APP_DIR`), existing extension manifests, installed `waerhouse.extensions` entry points,
+  and common local folders (`~/Trade`, `~/Media`). If found, it adopts the existing install in
+  place instead of reinstalling.
+- **First-run migration:** existing installs that previously had Media enabled/data or used Trade
+  see a one-time dismissible banner on desktop and mobile offering to install or connect the
+  standalone app. Existing user media data is never deleted or moved.

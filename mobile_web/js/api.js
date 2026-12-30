@@ -258,13 +258,15 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
         response = await fetch(absolute, { headers, cache: "no-store" });
       } catch {
         throw new ApiError(0, "network", "Can't reach the server");
-      }
-      if (response.status === 401) {
-        onUnauthorized();
-        throw new ApiError(401, "unauthorized", "Sign in again");
-      }
-      if (!response.ok) throw new ApiError(response.status, "media", "Attachment failed to load");
-      return response.blob();
-    },
-  };
+export function standaloneMigration() {
+  return request("GET", "/api/v1/standalone/migration");
+}
+export function standaloneMigrationDismiss(apps) {
+  return request("POST", "/api/v1/standalone/migration/dismiss", { apps: apps || null });
+}
+export function standaloneInstallStart(appId) {
+  return request("POST", `/api/v1/standalone/install/${encodeURIComponent(appId)}`, {});
+}
+export function standaloneInstallStatus(appId) {
+  return request("GET", `/api/v1/standalone/install/${encodeURIComponent(appId)}`);
 }

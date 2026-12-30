@@ -919,18 +919,12 @@ class MainWindow(QMainWindow):
             except Exception:
                 _page = ExtensionHostPage(_ext, self)
             self.extension_pages[_ext.id] = _page
-        from waerhouse.features import media_editor_enabled
-
         _init_settings = {}
         try:
             _init_settings = dict(self.client.get_settings() or {})
         except Exception:
             _init_settings = {}
         self.media_page = None
-        if media_editor_enabled(_init_settings):
-            from waerhouse.ui.media_page import MediaPage
-
-            self.media_page = MediaPage(self)
         self.main_tabs.addTab(self.chat_page, "Chat")
         self.main_tabs.addTab(self.agents_page, "Agents")
         self.main_tabs.addTab(self.eche_page, "Eche")
@@ -942,8 +936,6 @@ class MainWindow(QMainWindow):
         self.resources_page = ResourcesPage(self)
         self.main_tabs.addTab(self.resources_page, "Resources")
         self.main_tabs.addTab(self.settings_page, "Settings")
-        if self.media_page is not None:
-            self.main_tabs.addTab(self.media_page, "Media")
         for _ext in _extensions.registry().desktop_tabs():
             _page = self.extension_pages.get(_ext.id)
             if _page is not None:
@@ -979,6 +971,13 @@ class MainWindow(QMainWindow):
         self.update_banner.rollback_clicked.connect(self._rollback_app_update)
         self.update_banner.dismissed.connect(self._dismiss_app_update)
         column.addWidget(self.update_banner)
+        from waerhouse.ui.standalone_install_ui import StandaloneMigrationBanner
+
+        self.migration_banner = StandaloneMigrationBanner(self)
+        self.migration_banner.install_clicked.connect(self._install_standalone_from_migration)
+        self.migration_banner.dismissed.connect(self._dismiss_standalone_migration)
+        column.addWidget(self.migration_banner)
+        QTimer.singleShot(800, lambda: self._refresh_standalone_migration(_init_settings))
         self._update_timer = QTimer(self)
         self._update_timer.setInterval(60_000)
         self._update_timer.timeout.connect(self._poll_app_update)
@@ -1259,7 +1258,76 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl(url))
         elif choice == "install" and spec.installer == "eche":
             self._install_eche_from_popout()
+        elif choice == "install" and spec.can_auto_install():
+            self._install_standalone_with_progress(spec)
         return choice
+
+    def _install_standalone_with_progress(self, spec) -> None:
+        from waerhouse.ui.standalone_install_ui import StandaloneInstallProgressDialog
+
+        dlg = StandaloneInstallProgressDialog(spec, self)
+        dlg.installed.connect(lambda _aid: self._on_standalone_installed(_aid))
+        dlg.launch_requested.connect(lambda _aid: self._launch_installed_standalone(_aid))
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _on_standalone_installed(self, app_id: str) -> None:
+        from waerhouse import extensions as _extensions
+        from waerhouse.ui.extension_page import ExtensionHostPage
+
+        _extensions.discover(force=True)
+        ext = _extensions.registry().get(app_id)
+        if ext is not None and ext.has_desktop:
+            self._extensions_by_id[ext.id] = ext
+            if ext.id not in self.extension_pages:
+                try:
+                    page = ext.desktop_widget_factory(self, ext) if ext.desktop_widget_factory else ExtensionHostPage(ext, self)
+                except Exception:
+                    page = ExtensionHostPage(ext, self)
+                self.extension_pages[ext.id] = page
+                self.main_tabs.addTab(page, ext.label)
+                if hasattr(self, "nav_rail"):
+                    self.nav_rail.tab_keys[page] = ext.id
+                    self._tab_pages_by_key[ext.id] = page
+                    self.nav_rail.rebuild()
+        self._refresh_standalone_migration()
+
+    def _launch_installed_standalone(self, app_id: str) -> None:
+        spec = self._standalone_spec(app_id)
+        if spec is not None:
+            self._launch_standalone(spec)
+
+    def _refresh_standalone_migration(self, settings: dict | None = None) -> None:
+        try:
+            from waerhouse.standalone_migration import check_migration
+
+            cfg = settings
+            if cfg is None:
+                try:
+                    cfg = dict(self.client.get_settings() or {})
+                except Exception:
+                    cfg = {}
+            data = check_migration(settings=cfg)
+            if hasattr(self, "migration_banner"):
+                self.migration_banner.apply_state(data)
+        except Exception:
+            pass
+
+    def _install_standalone_from_migration(self, app_ids: list) -> None:
+        from waerhouse.standalone_installer import known_spec
+
+        for app_id in list(app_ids or []):
+            spec = known_spec(str(app_id))
+            if spec is not None:
+                self._install_standalone_with_progress(spec)
+
+    def _dismiss_standalone_migration(self, app_ids: list) -> None:
+        try:
+            from waerhouse.standalone_migration import dismiss_migration
+
+            dismiss_migration(list(app_ids or []))
+        except Exception:
+            pass
 
     def _install_eche_from_popout(self) -> None:
         """Reuse the Eche tab's own installer flow."""

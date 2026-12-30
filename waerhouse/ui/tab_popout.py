@@ -83,6 +83,9 @@ class StandaloneInstallDialog(QDialog):
             text = (f"The standalone {spec.label} app wasn't found on this computer. {spec.label} is a private "
                     f"app{where}, so download it from its download page with an account that has access, "
                     "install it, then drag the tab out again.")
+        elif spec.can_auto_install():
+            text = (f"The standalone {spec.label} app isn't installed yet. Install it now in one click "
+                    f"from github.com/{spec.repo}, or open its download page.")
         else:
             text = (f"The standalone {spec.label} app wasn't found on this computer. "
                     "Download and install it, then drag the tab out again.")
@@ -104,14 +107,16 @@ class StandaloneInstallDialog(QDialog):
             row.addWidget(self.download_btn)
         else:
             self.download_btn = None
-        if spec.installer == "eche":
-            self.install_btn = QPushButton("Install Eche")
+        if spec.can_auto_install():
+            self.install_btn = QPushButton(f"Install {spec.label}")
             self.install_btn.setObjectName("standaloneInstall")
             self.install_btn.setDefault(True)
             self.install_btn.clicked.connect(self._install)
             row.addWidget(self.install_btn)
-        elif self.download_btn is not None:
-            self.download_btn.setDefault(True)
+        else:
+            self.install_btn = None
+            if self.download_btn is not None:
+                self.download_btn.setDefault(True)
         box.addLayout(row)
 
     def _download(self) -> None:

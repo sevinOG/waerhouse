@@ -166,6 +166,13 @@ class StandaloneSpec:
     def download_url(self) -> str:
         return safe_install_url(self.install_url) or _repo_url(self.repo)
 
+    def can_auto_install(self) -> bool:
+        if self.installer == "eche":
+            return True
+        if self.private:
+            return False
+        return bool(_repo_url(self.repo)) and self.installer in ("", "github")
+
 
 def standalone_from_manifest(
     data: Any, *, key: str, label: str, base_dir: Path | str | None = None
@@ -207,6 +214,7 @@ def standalone_from_manifest(
         private=bool(data.get("private", False)),
         installer=str(data.get("installer") or ""),
         app_dir=app_dir,
+        extra={"ref": str(data.get("ref") or "main")},
     )
 
 
@@ -280,8 +288,9 @@ def trade_fallback_spec(ext: Any) -> StandaloneSpec:
         launch=("{pythonw}", "{dir}/launch_trade.pyw"),
         cwd="{dir}",
         detect=("{dir}/launch_trade.pyw",),
-        repo="",
-        private=True,
+        repo="sevinOG/trade",
+        private=False,
+        installer="github",
         app_dir=_trade_app_dir(ext),
     )
 

@@ -103,7 +103,7 @@ def _start_real(card: dict) -> dict:
     if kind == "merge":
         from waerhouse.lab.merge import start_merge
 
-        return start_merge(list(paths.get("models") or []), str(card.get("preset") or "linear"), card.get("yaml"), gpu=bool(card.get("gpu")))
+        return start_merge(list(paths.get("models") or []), str(card.get("preset") or "linear"), card.get("yaml") or None, gpu=bool(card.get("gpu")))
     if kind == "quantize":
         from waerhouse.lab.quantize import start_quantize
 

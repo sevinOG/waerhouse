@@ -27,10 +27,6 @@ PUBLIC_EXPORT_DROP_FILES: tuple[str, ...] = (
     "waerhouse/localgen/audio_run.py",
     "tests/test_v2a_audio.py",
     "tests/test_v2a_layering.py",
-    "waerhouse/media/",
-    "waerhouse/ui/media_page.py",
-    "mobile_web/js/media.js",
-    "tests/test_media_editor.py",
 )
 
 

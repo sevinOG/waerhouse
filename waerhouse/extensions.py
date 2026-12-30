@@ -108,6 +108,83 @@ class Extension:
         }
 
 
+
+def _make_manifest_proxy_tools(base_url: str, tool_proxy: Any) -> tuple[Any, ...]:
+    """Build waerhouse.tools.registry.Tool proxies declared in an extension.json tool_proxy block."""
+    if not isinstance(tool_proxy, dict) or not base_url:
+        return ()
+    names = [str(n).strip() for n in (tool_proxy.get("names") or []) if str(n).strip()]
+    if not names:
+        return ()
+    endpoint_tpl = str(tool_proxy.get("endpoint") or "/api/v1/tools/{name}")
+    permission = str(tool_proxy.get("permission") or "").strip()
+    schemas = {
+        str(s.get("name")): s
+        for s in (tool_proxy.get("schemas") or [])
+        if isinstance(s, dict) and s.get("name")
+    }
+    try:
+        from waerhouse.tools.registry import Tool, ToolResult
+    except Exception:
+        return ()
+
+    import urllib.error
+    import urllib.request
+
+    root_url = base_url.rstrip("/")
+
+    def _build(tool_name: str):
+        def _handler(context: dict, arguments: dict) -> ToolResult:
+            if permission and not context.get(permission):
+                return ToolResult(
+                    text=f"Tool '{tool_name}' is not enabled for this agent.",
+                    name=tool_name,
+                    declined=True,
+                    status="not_allowed",
+                    notice=f"this agent does not have permission for {tool_name}",
+                )
+            payload = json.dumps({
+                "arguments": dict(arguments or {}),
+                "room_id": str(context.get("room_id") or ""),
+            }).encode("utf-8")
+            url = root_url + endpoint_tpl.format(name=tool_name)
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30.0) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                return ToolResult(
+                    text=f"Extension service is offline ({type(exc).__name__}). Start the standalone app and retry.",
+                    name=tool_name,
+                    ran=False,
+                    status="offline",
+                    notice="standalone app is offline",
+                )
+            return ToolResult(
+                text=str(body.get("text") or ""),
+                ran=bool(body.get("ran", False)),
+                name=tool_name,
+                status=str(body.get("status") or "ok"),
+            )
+
+        schema = schemas.get(tool_name, {})
+        tool = Tool(
+            name=tool_name,
+            description=str(schema.get("description") or f"Standalone extension tool: {tool_name}"),
+            handler=_handler,
+            parameters=schema.get("parameters") or {"type": "object", "properties": {}},
+        )
+        setattr(tool, "permission", permission)
+        return tool
+
+    return tuple(_build(n) for n in names)
+
+
 def extension_from_manifest(data: dict[str, Any], *, base_dir: Path | None = None) -> Extension:
     if not isinstance(data, dict):
         raise ValueError("Extension manifest must be a JSON object.")
@@ -130,6 +207,7 @@ def extension_from_manifest(data: dict[str, Any], *, base_dir: Path | None = Non
         mobile_module=str(data.get("mobile_module") or ""),
         mobile_css=str(data.get("mobile_css") or ""),
         mobile_dir=mobile_dir,
+        tools=_make_manifest_proxy_tools(str(data.get("base_url") or "").strip().rstrip("/"), data.get("tool_proxy")),
         nav_order=int(data.get("nav_order") if data.get("nav_order") is not None else 50),
         description=str(data.get("description") or ""),
         standalone=data.get("standalone"),
@@ -280,6 +358,7 @@ class ExtensionRegistry:
                 continue
             seen.add(key)
             self._scan_dir(folder)
+        self.register_tools()
         return self.all()
 
     def register_tools(self) -> int:
@@ -292,6 +371,18 @@ class ExtensionRegistry:
                 tool_registry.register(tool)
                 count += 1
         return count
+
+    def tool_names_for_permission(self, permission: str) -> list[str]:
+        """Return tool names contributed by installed extensions for a given permission key."""
+        perm = str(permission or "").strip()
+        out: list[str] = []
+        for ext in self.all():
+            for tool in ext.tools:
+                t_perm = str(getattr(tool, "permission", "") or "")
+                if not perm or t_perm == perm or (perm == "allow_video_edit" and ext.id == "media"):
+                    if tool.name not in out:
+                        out.append(tool.name)
+        return out
 
 
 _REGISTRY = ExtensionRegistry()
