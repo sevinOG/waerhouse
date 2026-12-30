@@ -345,6 +345,23 @@ def install_requirements(live: Path, *, pip=None) -> None:
         raise UpdateError("Package install after the update failed.")
 
 
+# PyInstaller 6 onefile bootloader variables. The running app is pythonw started by the onefile
+# Waerhouse.exe, so it keeps the bootloader's _PYI_* values, including the _MEI temp folder that the
+# bootloader deleted when it exited. A new Waerhouse.exe started with those values thinks it is a child
+# of that bootloader and looks for python312.dll in the deleted folder ("Failed to load Python DLL").
+_PYI_ENV_PREFIXES = ("_PYI_", "_MEIPASS")
+
+
+def env_for_frozen_launch(base=None) -> dict:
+    """A copy of the environment that a freshly started PyInstaller onefile exe can boot from."""
+    env = dict(os.environ if base is None else base)
+    for key in list(env):
+        if key.upper().startswith(_PYI_ENV_PREFIXES):
+            env.pop(key, None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def restart_app(live: Path, *, restarter=None) -> None:
     if restarter is not None:
         restarter()
@@ -357,6 +374,7 @@ def restart_app(live: Path, *, restarter=None) -> None:
             cwd=str(live),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env_for_frozen_launch(),
             **hidden_kwargs(),
         )
         return
