@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -28,7 +29,27 @@ def main() -> None:
             "--window-size=256,256", f"--screenshot={PNG}", html.as_uri(),
         ],
         check=True,
+        **hidden_kwargs(),
     )
+
+
+def hidden_kwargs() -> dict:
+    """creationflags + a SW_HIDE startupinfo on Windows; nothing elsewhere.
+
+    Same as waerhouse.winproc.hidden_kwargs, inlined so this script also runs
+    directly from the assets folder without the package on sys.path.
+    """
+    if os.name != "nt":
+        return {}
+    kwargs: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    try:
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+        info.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kwargs["startupinfo"] = info
+    except Exception:
+        pass
+    return kwargs
 
 
 if __name__ == "__main__":

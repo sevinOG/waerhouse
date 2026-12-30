@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
@@ -57,7 +58,11 @@ class ShellScreenshotTest {
             waitFor(withText("Local model"))
             SystemClock.sleep(400)
             shot(context, "05-local-model")
-            instrumentation.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            // Local model is its own activity on top of the shell, so Back has to go
+            // to the foreground activity, the way a user's Back press does. Sending it
+            // to MainActivity's dispatcher ran the setup screen's Back instead, which
+            // finishes the shell on first run and leaves Local model on screen.
+            Espresso.pressBack()
             waitFor(withText(R.string.test_connection))
 
             onView(withId(R.id.server_url)).perform(replaceText("http://127.0.0.1:1"), closeSoftKeyboard())
@@ -79,7 +84,7 @@ class ShellScreenshotTest {
             instrumentation.runOnMainSync { activity.openPhoneSettingsForTest() }
             waitFor(withText("Chat head"))
             SystemClock.sleep(400)
-            shot(context, "04-settings")
+            shot(context, "04-phone-control")
         } catch (error: Throwable) {
             try {
                 shot(context, "failure")
