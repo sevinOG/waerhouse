@@ -1,0 +1,355 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/settingsScroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ctrl_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Chat head"
+            android:textColor="@color/ctrl_accent"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/chatHeadStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="8dp"
+            android:text="Overlay: checking"
+            android:textColor="@color/ctrl_muted" />
+
+        <Button
+            android:id="@+id/btnEnableOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Allow chat head overlay" />
+
+        <CheckBox
+            android:id="@+id/chatHeadEnabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Show chat head"
+            android:textColor="@color/ctrl_text" />
+
+        <TextView
+            android:id="@+id/chatHeadSizeLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="8dp"
+            android:text="Chat head size: 34dp"
+            android:textColor="@color/ctrl_text" />
+
+        <SeekBar
+            android:id="@+id/chatHeadSize"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="28"
+            android:progress="6" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="20dp"
+            android:text="Phone control"
+            android:textColor="@color/ctrl_accent"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/a11yStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="8dp"
+            android:text="Accessibility: checking"
+            android:textColor="@color/ctrl_muted" />
+
+        <Button
+            android:id="@+id/btnEnableA11y"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Turn on Accessibility" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="12dp"
+            android:text="Provider"
+            android:textColor="@color/ctrl_text" />
+
+        <Spinner
+            android:id="@+id/providerSpinner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
+        <LinearLayout
+            android:id="@+id/cloudBlock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <EditText
+                android:id="@+id/apiKey"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="API key"
+                android:inputType="textPassword"
+                android:textColor="@color/ctrl_text"
+                android:textColorHint="@color/ctrl_muted" />
+
+            <Button
+                android:id="@+id/btnTest"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Test key" />
+
+            <TextView
+                android:id="@+id/testResult"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/ctrl_muted" />
+
+            <Button
+                android:id="@+id/btnRefreshModels"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Refresh models" />
+
+            <Spinner
+                android:id="@+id/modelSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <EditText
+                android:id="@+id/manualModel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Or type a model id"
+                android:inputType="text"
+                android:textColor="@color/ctrl_text"
+                android:textColorHint="@color/ctrl_muted" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/waerBlock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <EditText
+                android:id="@+id/baseUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Uses the Waerhouse PC this phone already opened. Optional /v1 override."
+                android:inputType="textUri"
+                android:textColor="@color/ctrl_text"
+                android:textColorHint="@color/ctrl_muted" />
+
+            <EditText
+                android:id="@+id/waerKey"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Uses the pairing token unless you enter a key"
+                android:inputType="textPassword"
+                android:textColor="@color/ctrl_text"
+                android:textColorHint="@color/ctrl_muted" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/localBlock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="12dp"
+                android:text="Fallback"
+                android:textColor="@color/ctrl_text" />
+
+            <Spinner
+                android:id="@+id/fallbackSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:text="Local backend"
+                android:textColor="@color/ctrl_text" />
+
+            <Spinner
+                android:id="@+id/backendSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <TextView
+                android:id="@+id/ggufPath"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="No GGUF selected"
+                android:textColor="@color/ctrl_muted" />
+
+            <Button
+                android:id="@+id/btnPickGguf"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Pick GGUF from storage" />
+
+            <Button
+                android:id="@+id/btnLocalModel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Download or import model" />
+
+            <Button
+                android:id="@+id/btnBenchmark"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Benchmark" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:text="Context size"
+                android:textColor="@color/ctrl_text" />
+
+            <EditText
+                android:id="@+id/ctxSize"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="4096"
+                android:inputType="number"
+                android:text="4096"
+                android:textColor="@color/ctrl_text"
+                android:textColorHint="@color/ctrl_muted" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:text="CPU threads"
+                android:textColor="@color/ctrl_text" />
+
+            <EditText
+                android:id="@+id/threads"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="4"
+                android:inputType="number"
+                android:text="4"
+                android:textColor="@color/ctrl_text"
+                android:textColorHint="@color/ctrl_muted" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:text="GPU layers"
+                android:textColor="@color/ctrl_text" />
+
+            <EditText
+                android:id="@+id/gpuLayers"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="99"
+                android:inputType="number"
+                android:text="99"
+                android:textColor="@color/ctrl_text"
+                android:textColorHint="@color/ctrl_muted" />
+
+            <TextView
+                android:id="@+id/engineStats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/ctrl_muted" />
+        </LinearLayout>
+
+        <CheckBox
+            android:id="@+id/screenshotsEnabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Allow screenshot fallback"
+            android:textColor="@color/ctrl_text" />
+
+        <CheckBox
+            android:id="@+id/autoApproveActions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Auto-approve actions"
+            android:textColor="@color/ctrl_text" />
+
+        <CheckBox
+            android:id="@+id/autoApprovePayments"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Also auto-approve payments/purchases"
+            android:textColor="@color/ctrl_text" />
+
+        <CheckBox
+            android:id="@+id/keepScreenOn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Keep screen on while working"
+            android:textColor="@color/ctrl_text" />
+
+        <TextView
+            android:id="@+id/maxStepsLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="8dp"
+            android:text="Max agent steps: 40"
+            android:textColor="@color/ctrl_text" />
+
+        <SeekBar
+            android:id="@+id/maxSteps"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="90"
+            android:progress="30" />
+
+        <EditText
+            android:id="@+id/sparseThreshold"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Sparse feed threshold (nodes)"
+            android:inputType="number"
+            android:text="6"
+            android:textColor="@color/ctrl_text"
+            android:textColorHint="@color/ctrl_muted" />
+
+        <Button
+            android:id="@+id/btnRunSetup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Run setup again" />
+
+        <Button
+            android:id="@+id/btnCopyDebug"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Copy debug log" />
+
+        <Button
+            android:id="@+id/btnSave"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Save" />
+    </LinearLayout>
+</ScrollView>

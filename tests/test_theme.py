@@ -40,4 +40,4 @@ def test_icon_is_a_mark():
     assert image.size == (256, 256)
     colors = image.getcolors(maxcolors=200000)
     assert any(item[1][:3] == (139, 92, 246) for item in colors)
-    assert any(item[1][:3] == (7, 9, 13) for item in colors)
+    assert any(item[1][:3] == (11, 13, 19) for item in colors)

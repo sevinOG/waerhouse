@@ -252,6 +252,36 @@ A streamed agent reply uses the same provider call the desktop turn already make
 
 A message typed on the desktop is `message.created` (status `done`) on the phone, because both sides read the same event bus. A message sent from the phone is stored by the desktop send path, so the desktop window shows it too.
 
+## Phone control
+
+Phone control is an agent tool checkbox, off by default. The normal chat offers the phone tools only when that box is checked and the message came from the Android APK (`X-Waerhouse-Phone: 1` or a `WaerhouseAndroid/` user agent). The APK claims each action and posts the result. The older model-list and chat routes stay for the copied CTRL client.
+
+`GET /api/v1/phone/job` returns `{"job": null}` or one claimed action `{id, name, arguments, room_id, agent_id}`.
+
+`POST /api/v1/phone/result` takes `{"id": "...", "result": "..."}`.
+
+`POST /api/v1/phone/stop` ends the waiting action.
+
+The Android APK's phone-control agent talks to the same Mobile server the shell already uses. Both routes need the pairing token. Provider keys stay on the PC.
+
+`GET /api/v1/phone-control/models`
+
+```json
+{"object": "list", "data": [{"id": "xai/grok-4", "object": "model", "name": "grok-4 (xAI)", "owned_by": "xai"}]}
+```
+
+`id` is `provider_id/model`. The catalog lists models from this PC's providers. It never includes a key.
+
+`POST /api/v1/phone-control/chat`
+
+OpenAI-style body: `model`, `messages`, optional `tools`, `temperature`, `max_tokens`. `model` is an id from the list above. The PC runs that provider and returns an OpenAI chat completion, including `tool_calls` when the model asked for a phone action.
+
+```json
+{"model": "xai/grok-4", "messages": [{"role": "user", "content": "Open Settings"}], "tools": []}
+```
+
+A missing model or empty `messages` is `400`. An unknown provider is `404`. A provider failure is `502`.
+
 ## Errors
 
 Failures are JSON `{"error":"<code>","detail":"..."}` with the HTTP status. Codes used here: `unauthorized`, `invalid_code`, `rate_limited`, `bad_request`, `empty`, `not_found`, `forbidden`, `not_supported`, `error`. A body past the upload cap is `413` `bad_request`. An attachment the desktop pipeline refuses is `400` `bad_request`. A file sent for a profile that is not allowed to use media is `403` `forbidden`, the same gate as desktop.

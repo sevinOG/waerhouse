@@ -69,7 +69,7 @@ class ServerProbeTest {
     }
 
     private fun fake(health: Boolean, pageCode: Int, pageType: String, page: String): PageFetcher {
-        return PageFetcher { url ->
+        return { url ->
             when {
                 url.endsWith("/api/v1/health") -> {
                     val body = if (health) """{"ok":true,"version":"stub"}""" else """{"ok":false}"""

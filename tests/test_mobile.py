@@ -1412,11 +1412,12 @@ class PipelineBox(Box):
         return run
 
     def post_message(self, room_id, text, images=None, reply_to="", reply_media_id="",
-                     reply_message_id="", target_agent_id="", *, source="desktop", ui_tab=""):
+                     reply_message_id="", target_agent_id="", *, source="desktop", ui_tab="",
+                     phone_apk=False):
         self.calls.append(("post", room_id, text, images, {"source": source}))
         return Host.post_message(
             self, room_id, text, images, reply_to, reply_media_id, reply_message_id,
-            target_agent_id, source=source, ui_tab=ui_tab,
+            target_agent_id, source=source, ui_tab=ui_tab, phone_apk=phone_apk,
         )
 
 

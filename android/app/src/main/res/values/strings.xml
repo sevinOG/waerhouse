@@ -23,4 +23,8 @@
     <string name="download_started">Downloading %1$s</string>
     <string name="download_blocked">That download was blocked.</string>
     <string name="attach_file">Attach a file</string>
+    <string name="settings">Settings</string>
+    <string name="local_model">Local model</string>
+    <string name="local_chip">Local</string>
+    <string name="local_chat">Local chat</string>
 </resources>

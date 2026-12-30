@@ -93,6 +93,19 @@ def display_name(name: str) -> str:
         "lip_sync": "lipsync",
         "watch_video": "watch",
         "process_swarm": "swarm",
+        "phone_screen": "phone",
+        "phone_tap": "phone tap",
+        "phone_type": "phone type",
+        "phone_swipe": "phone swipe",
+        "phone_scroll": "phone scroll",
+        "phone_global": "phone",
+        "phone_open_app": "phone app",
+        "phone_launch_app": "phone app",
+        "phone_open_url": "phone link",
+        "phone_wait_for": "phone",
+        "phone_screenshot": "phone screenshot",
+        "discord_channels": "discord",
+        "discord_post": "discord",
     }.get(name, name)
     clean = "".join(ch for ch in shown if ch.isalnum() or ch in "_-")[:32]
     return clean or "tool"

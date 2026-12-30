@@ -852,6 +852,10 @@ export function mountChat(parent, hooks) {
   send.disabled = true;
   const attach = el("button", { type: "button", class: "icon-btn clip", "aria-label": "Attach files" });
   attach.innerHTML = icon("clip");
+  const mentionBtn = el("button", { type: "button", class: "icon-btn mention-btn", "aria-label": "Mention agent", text: "@" });
+  mentionBtn.hidden = true;
+  const mentionPopup = el("div", { class: "mention-popup", role: "listbox", "aria-label": "Mention agent" });
+  mentionPopup.hidden = true;
   const fileInput = el("input", {
     type: "file",
     class: "file-input",
@@ -862,7 +866,7 @@ export function mountChat(parent, hooks) {
   });
   const pendingFiles = el("div", { class: "pending-files" });
   pendingFiles.hidden = true;
-  const composer = el("form", { class: "composer" }, [pendingFiles, attach, textarea, send, fileInput]);
+  const composer = el("form", { class: "composer" }, [mentionPopup, pendingFiles, attach, mentionBtn, textarea, send, fileInput]);
   screen.append(header, live, transcript, composer);
   parent.append(screen);
 
@@ -934,9 +938,194 @@ export function mountChat(parent, hooks) {
     refreshSend();
   }
 
-  textarea.addEventListener("input", grow);
+  let mentionMatches = [];
+  let mentionIndex = 0;
+
+  function roomMentionCandidates() {
+    const chat = state.chats.find((item) => item.id === id);
+    if (!chat || chat.kind !== "room") return [];
+    const seen = new Set();
+    const out = [];
+    for (const agentId of chat.agent_ids || []) {
+      const agent = state.agents.find((item) => item.id === agentId);
+      const name = agent && agent.name ? String(agent.name).trim() : "";
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      out.push({ name, status: agent.status || "idle", isAll: false });
+    }
+    if (out.length) out.push({ name: "all", status: "", isAll: true });
+    return out;
+  }
+
+  function findMentionSpan() {
+    const value = textarea.value;
+    const pos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : value.length;
+    const chunk = value.slice(0, pos);
+    const at = chunk.lastIndexOf("@");
+    if (at < 0) return null;
+    if (at > 0 && !/\s/.test(chunk[at - 1])) return null;
+    const query = chunk.slice(at + 1);
+    if (/[\r\n]/.test(query)) return null;
+    return { at, pos, query };
+  }
+
+  function closeMentions() {
+    mentionMatches = [];
+    mentionIndex = 0;
+    mentionPopup.hidden = true;
+    mentionPopup.replaceChildren();
+  }
+
+  function acceptMention(candidate) {
+    if (!candidate) return;
+    const span = findMentionSpan();
+    const value = textarea.value;
+    const inserted = `@${candidate.name} `;
+    let nextPos;
+    if (span) {
+      textarea.value = value.slice(0, span.at) + inserted + value.slice(span.pos);
+      nextPos = span.at + inserted.length;
+    } else {
+      const pos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : value.length;
+      const prefix = pos > 0 && !/\s/.test(value[pos - 1]) ? " " : "";
+      textarea.value = value.slice(0, pos) + prefix + inserted + value.slice(pos);
+      nextPos = pos + prefix.length + inserted.length;
+    }
+    closeMentions();
+    grow();
+    textarea.focus();
+    try {
+      textarea.setSelectionRange(nextPos, nextPos);
+    } catch (_err) {
+      // ignore selection errors on unfocused inputs
+    }
+  }
+
+  function renderMentions() {
+    if (!mentionMatches.length) {
+      closeMentions();
+      return;
+    }
+    mentionPopup.replaceChildren();
+    mentionMatches.forEach((cand, idx) => {
+      const item = el("button", {
+        type: "button",
+        class: `mention-item${idx === mentionIndex ? " active" : ""}`,
+        role: "option",
+        "aria-selected": idx === mentionIndex ? "true" : "false",
+      });
+      if (cand.isAll) {
+        item.append(el("span", { class: "mention-badge", text: "@" }));
+        item.append(el("span", { class: "mention-name", text: "@all" }));
+        item.append(el("span", { class: "mention-hint", text: "Everyone in room" }));
+      } else {
+        item.append(el("span", { class: `dot ${cand.status || "idle"}` }));
+        item.append(el("span", { class: "mention-name", text: `@${cand.name}` }));
+      }
+      item.addEventListener("pointerdown", (event) => event.preventDefault());
+      item.addEventListener("mousedown", (event) => event.preventDefault());
+      item.addEventListener("click", () => acceptMention(cand));
+      mentionPopup.append(item);
+    });
+    mentionPopup.hidden = false;
+  }
+
+  function updateMentions() {
+    const candidates = roomMentionCandidates();
+    if (!candidates.length) {
+      closeMentions();
+      return;
+    }
+    const span = findMentionSpan();
+    if (!span) {
+      closeMentions();
+      return;
+    }
+    const low = span.query.toLowerCase();
+    const starts = [];
+    const contains = [];
+    for (const cand of candidates) {
+      const nameLow = cand.name.toLowerCase();
+      if (!low || nameLow.startsWith(low)) starts.push(cand);
+      else if (nameLow.includes(low)) contains.push(cand);
+    }
+    if (/\s/.test(low) && !starts.length) {
+      closeMentions();
+      return;
+    }
+    mentionMatches = [...starts, ...contains];
+    if (!mentionMatches.length) {
+      closeMentions();
+      return;
+    }
+    if (mentionIndex >= mentionMatches.length) mentionIndex = 0;
+    renderMentions();
+  }
+
+  mentionBtn.addEventListener("pointerdown", (event) => event.preventDefault());
+  mentionBtn.addEventListener("mousedown", (event) => event.preventDefault());
+  mentionBtn.addEventListener("click", () => {
+    const span = findMentionSpan();
+    if (!span) {
+      const value = textarea.value;
+      const pos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : value.length;
+      const prefix = pos > 0 && !/\s/.test(value[pos - 1]) ? " " : "";
+      textarea.value = value.slice(0, pos) + prefix + "@" + value.slice(pos);
+      const nextPos = pos + prefix.length + 1;
+      grow();
+      textarea.focus();
+      try {
+        textarea.setSelectionRange(nextPos, nextPos);
+      } catch (_err) {
+        // ignore
+      }
+    } else {
+      textarea.focus();
+    }
+    updateMentions();
+  });
+
+  textarea.addEventListener("input", () => {
+    grow();
+    updateMentions();
+  });
+  textarea.addEventListener("click", updateMentions);
+  textarea.addEventListener("keyup", (event) => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Home" || event.key === "End") {
+      updateMentions();
+    }
+  });
+  textarea.addEventListener("keydown", (event) => {
+    if (mentionPopup.hidden || !mentionMatches.length) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMentions();
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      mentionIndex = (mentionIndex - 1 + mentionMatches.length) % mentionMatches.length;
+      renderMentions();
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      mentionIndex = (mentionIndex + 1) % mentionMatches.length;
+      renderMentions();
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      acceptMention(mentionMatches[mentionIndex] || mentionMatches[0]);
+    }
+  });
   textarea.addEventListener("focus", () => {
     requestAnimationFrame(() => stickIfPinned());
+  });
+  textarea.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (document.activeElement !== textarea) closeMentions();
+    }, 120);
   });
   attach.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", () => {
@@ -951,6 +1140,7 @@ export function mountChat(parent, hooks) {
   });
   composer.addEventListener("submit", (event) => {
     event.preventDefault();
+    closeMentions();
     const text = textarea.value.trim();
     if (!text && !staged.length) return;
     const files = staged.map((item) => item.file);
@@ -1059,6 +1249,8 @@ export function mountChat(parent, hooks) {
     title.textContent = chat && chat.title ? chat.title : "Chat";
     kind.textContent = chat && chat.kind === "room" ? "Room" : "Direct";
     room.hidden = !chat || chat.kind !== "room";
+    mentionBtn.hidden = !chat || chat.kind !== "room" || !(chat.agent_ids && chat.agent_ids.length);
+    textarea.placeholder = chat && chat.kind === "room" ? "Message (@ mentions an agent)" : "Message";
     remove.hidden = !chat || chat.deletable === false;
     dots.replaceChildren();
     let summary = "offline";
@@ -1150,6 +1342,7 @@ export function mountChat(parent, hooks) {
     },
     destroy() {
       closeMenu();
+      closeMentions();
       observer.disconnect();
       for (const item of staged) {
         if (item.preview) URL.revokeObjectURL(item.preview);

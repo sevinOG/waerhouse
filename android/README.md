@@ -4,6 +4,10 @@ A small Android shell for the Waerhouse desktop app. The phone loads the web app
 
 The shell is Kotlin and the platform WebView. It does not use Play Services or any paid SDK. AndroidX and Kotlin are Apache-2.0.
 
+Version 0.4.4 reads the phone screen on the main thread and retries after an app launch, so a screen check is not left empty. Version 0.4.3 removes the header Settings button so the queue status stays visible. Settings stays on the More tab, and the APK adds Phone settings there for the chat head and phone control. Version 0.4.2 puts Phone control on the agent as a tool checkbox, off by default, and moves the old phone-control screen into Settings. The chat head is a separate setting: one logo bubble that expands to the agents you chatted with most recently. CTRL 0.1.6 is copied into `android/ctrl` under the MIT license (`android/ctrl/LICENSE`, `android/ctrl/NOTICE`). The default model provider is the same Waerhouse PC the shell already opened. Cloud providers stay selectable.
+
+On-device inference is a fallback when that PC does not answer `GET /api/v1/health` within about 3 seconds. The shell shows a **Local** chip and can open an on-device chat. Phone control uses the same local model. Fallback mode is Auto, Always local, or Never. The runtime is llama.cpp for arm64-v8a, built with KleidiAI and `-march=armv8.7-a+dotprod+i8mm`, plus a Vulkan backend when that build succeeds. The default backend is CPU. Vulkan stays selectable. CPU stays available if Vulkan cannot load a model. Models are not bundled. **Local model** downloads a recommended GGUF from Hugging Face with DownloadManager, checks SHA-256, and stores it in app-private storage. Import GGUF is there for a custom file. Rebuild the native libraries with `android/tools/build_llama.sh`.
+
 Package id: `dev.sevin.waerhouse`.
 
 ## Install on a Galaxy S26
@@ -23,6 +27,8 @@ The repository is private. The release only shows up when the phone is signed in
 11. When the page asks to pair, enter the code from the PC.
 
 If the address needs to change later, **Change server** on the connection error screen opens it again. The system Back button walks the page history, then leaves the app.
+
+**Phone control** is on the first-run screen, the connection error screen, and a chip on the loaded page. The first visit walks overlay, notifications, restricted settings, and Accessibility. After the web app is paired, the shell copies the pairing token so phone control can call `GET /api/v1/phone-control/models` and `POST /api/v1/phone-control/chat` on that same PC. Keys stay on the PC.
 
 If Android says the package conflicts with an already installed copy, uninstall that copy and install again. This is a test build. CI signs it with a new throwaway keystore on each run, and that signature is not stable.
 
@@ -46,9 +52,9 @@ The WebView keeps the page across rotation and when you switch apps. JavaScript,
 From `android/`, with JDK 17 and an Android SDK:
 
 ```bash
-./gradlew testDebugUnitTest assembleRelease
+./gradlew :ctrl:testDebugUnitTest :app:testDebugUnitTest assembleDebug assembleRelease
 ```
 
 A local release APK is signed with the debug keystore. The GitHub Actions workflow (`.github/workflows/android.yml`) generates a throwaway keystore in CI, signs `waerhouse-mobile-<version>.apk` with it, and, for a `mobile-v*` tag only, attaches that APK to a prerelease named **Waerhouse Mobile &lt;version&gt; (test build)**. The notes on that release say it is a test build. No keystore or signing password is committed.
 
-The same workflow runs an emulator against `android/tools/stub_server.py` (`GET /api/v1/health` and `GET /`) and uploads screenshots of the first-run screen, the offline screen, and the loaded page.
+The same workflow runs an emulator against `android/tools/stub_server.py` (`GET /api/v1/health` and `GET /`) and uploads screenshots of the first-run screen, the local-model screen, the offline screen, the loaded page, and the phone-control setup screen.

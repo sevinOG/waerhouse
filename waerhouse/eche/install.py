@@ -417,6 +417,13 @@ def install(
         req = staging / "requirements.txt"
         say("Installing pinned packages.")
         pip(str(python), req)
+        whisper_req = staging / "requirements-whisper.txt"
+        if whisper_req.is_file() and (os.environ.get("ECHE_SKIP_WHISPER") or "").strip() != "1":
+            say("Installing optional speech-to-text packages.")
+            try:
+                pip(str(python), whisper_req)
+            except Exception:
+                say("Optional speech-to-text packages skipped.")
         say("Checking official pins.")
         reason = pins_ok(str(python), staging)
         if str(reason or "") != "":

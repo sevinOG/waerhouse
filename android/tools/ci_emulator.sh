@@ -44,13 +44,17 @@ adb wait-for-device
 adb shell input keyevent KEYCODE_WAKEUP || true
 adb shell wm dismiss-keyguard || true
 adb shell settings put secure autofill_service null || true
+# Pixel Launcher ANR dialogs ("isn't responding") steal window focus from the shell.
+adb shell settings put global hide_error_dialogs 1 || true
 adb reverse tcp:8765 tcp:8765
 
 set +e
 (
   cd android
   chmod +x ./gradlew
-  ./gradlew connectedDebugAndroidTest --stacktrace
+  # Keep the app installed afterwards; otherwise Gradle uninstalls it and
+  # deletes files/screenshots before they can be pulled below.
+  ./gradlew connectedDebugAndroidTest --stacktrace -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true
 )
 CODE=$?
 set -e
@@ -70,7 +74,7 @@ if [[ "$CODE" -ne 0 ]]; then
 fi
 
 missing=0
-for name in 01-first-run.png 02-error.png 03-loaded.png; do
+for name in 01-first-run.png 02-error.png 03-loaded.png 04-phone-control.png 05-local-model.png; do
   if ! find android/screenshots -name "$name" | grep -q .; then
     echo "missing screenshot $name" >&2
     missing=1

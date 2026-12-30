@@ -2011,6 +2011,12 @@ def install() -> None:
     from waerhouse.main_agent.tools import install as install_main
 
     install_main()
+    from waerhouse.mobile.phone_bridge import install_phone_tools
+
+    install_phone_tools()
+    from waerhouse.eche.discord_tools import install_discord_bridge_tools
+
+    install_discord_bridge_tools()
     _INSTALLED[0] = True
 
 

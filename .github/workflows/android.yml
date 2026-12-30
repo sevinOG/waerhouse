@@ -58,7 +58,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/mobile-v* ]]; then
             VERSION="${GITHUB_REF_NAME#mobile-v}"
           else
-            VERSION="0.3.2"
+            VERSION="0.4.4"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -84,7 +84,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest assembleRelease --stacktrace -PversionName="${{ steps.version.outputs.version }}"
+          ./gradlew :ctrl:testDebugUnitTest :app:testDebugUnitTest assembleRelease --stacktrace -PversionName="${{ steps.version.outputs.version }}"
           mkdir -p dist
           cp app/build/outputs/apk/release/*.apk "dist/waerhouse-mobile-${{ steps.version.outputs.version }}.apk"
 

@@ -705,6 +705,14 @@ function mountMore(parent) {
     link.append(ic, el("span", { class: "more-copy" }, [el("strong", { text: label }), el("span", { text: detail })]), el("span", { class: "more-chevron", "aria-hidden": "true", text: "\u203a" }));
     list.append(link);
   }
+  if (window.WaerhouseShell && typeof window.WaerhouseShell.openSettings === "function") {
+    const phone = el("button", { type: "button", class: "more-row" });
+    const ic = el("span", { class: "more-icon", "aria-hidden": "true" });
+    ic.innerHTML = icon("settings");
+    phone.append(ic, el("span", { class: "more-copy" }, [el("strong", { text: "Phone settings" }), el("span", { text: "Chat head, phone control, and the local model" })]), el("span", { class: "more-chevron", "aria-hidden": "true", text: "\u203a" }));
+    phone.addEventListener("click", () => window.WaerhouseShell.openSettings());
+    list.append(phone);
+  }
   screen.append(header, list);
   parent.append(screen);
   return { destroy() {} };

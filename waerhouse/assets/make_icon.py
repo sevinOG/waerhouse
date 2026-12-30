@@ -1,42 +1,55 @@
-"""Draw the Waerhouse mark: a geometric W on the dark background."""
+"""Render waerhouse/assets/icon.png from logo.svg."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageDraw
-
-BG = (7, 9, 13, 255)
-ACCENT = (139, 92, 246, 255)
-
-
-def draw_icon(size: int = 256) -> Image.Image:
-    image = Image.new("RGBA", (size, size), BG)
-    draw = ImageDraw.Draw(image)
-    margin = int(size * 0.18)
-    top = int(size * 0.22)
-    bottom = int(size * 0.78)
-    mid_y = int(size * 0.58)
-    left = margin
-    right = size - margin
-    mid = size // 2
-    left_inner = int(size * 0.36)
-    right_inner = int(size * 0.64)
-    width = max(8, int(size * 0.075))
-    points = [
-        (left, top),
-        (left_inner, bottom),
-        (mid, mid_y),
-        (right_inner, bottom),
-        (right, top),
-    ]
-    draw.line(points, fill=ACCENT, width=width, joint="curve")
-    return image
+HERE = Path(__file__).resolve().parent
+SVG = HERE / "logo.svg"
+PNG = HERE / "icon.png"
+CHROME = "google-chrome"
 
 
 def main() -> None:
-    path = Path(__file__).with_name("icon.png")
-    draw_icon().save(path, "PNG")
+    html = Path("/tmp/waerhouse-icon.html")
+    svg = SVG.read_text(encoding="utf-8")
+    html.write_text(
+        "<!doctype html><html><head><style>"
+        "html,body{margin:0;width:256px;height:256px;background:#0b0d13;overflow:hidden}"
+        "svg{display:block;width:256px;height:256px}"
+        "</style></head><body>" + svg + "</body></html>",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [
+            CHROME, "--headless=new", "--disable-gpu", "--no-sandbox",
+            "--hide-scrollbars", "--force-device-scale-factor=1",
+            "--window-size=256,256", f"--screenshot={PNG}", html.as_uri(),
+        ],
+        check=True,
+        **hidden_kwargs(),
+    )
+
+
+def hidden_kwargs() -> dict:
+    """creationflags + a SW_HIDE startupinfo on Windows; nothing elsewhere.
+
+    Same as waerhouse.winproc.hidden_kwargs, inlined so this script also runs
+    directly from the assets folder without the package on sys.path.
+    """
+    if os.name != "nt":
+        return {}
+    kwargs: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    try:
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+        info.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kwargs["startupinfo"] = info
+    except Exception:
+        pass
+    return kwargs
 
 
 if __name__ == "__main__":

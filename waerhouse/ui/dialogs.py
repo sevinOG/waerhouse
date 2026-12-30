@@ -366,12 +366,18 @@ class AgentForm(QWidget):
         self.tool_media.setObjectName("toolMedia")
         self.tool_audio = QCheckBox("Audio tools (sound for a video, music, spoken lines, lip sync)")
         self.tool_audio.setObjectName("toolAudio")
+        self.tool_phone = QCheckBox("Phone control")
+        self.tool_phone.setObjectName("toolPhone")
+        self.tool_phone.setToolTip(
+            "Lets this agent tap, type, and read the screen when the chat is open in the Waerhouse Android app."
+        )
         self.tool_search.setChecked(bool(self.agent.get("tool_search")))
         self.tool_fetch.setChecked(bool(self.agent.get("tool_fetch")))
         self.tool_files.setChecked(bool(self.agent.get("tool_files")))
         self.tool_shell.setChecked(bool(self.agent.get("tool_shell")))
         self.tool_media.setChecked(bool(self.agent.get("tool_media")) and self._media_allowed)
         self.tool_audio.setChecked(bool(self.agent.get("tool_audio")) and self._media_allowed)
+        self.tool_phone.setChecked(bool(self.agent.get("tool_phone")))
         self.auto_approve = QCheckBox("Auto-approve tools")
         self.auto_approve.setObjectName("autoApproveTools")
         self.auto_approve.setChecked(bool(self.agent.get("auto_approve_tools")))
@@ -413,7 +419,7 @@ class AgentForm(QWidget):
             self.tool_audio.setVisible(False)
         tools = QVBoxLayout()
         for box in (self.tool_search, self.tool_fetch, self.tool_files, self.tool_shell, self.tool_media, self.tool_audio,
-                    self.tool_swarm, self.swarm_shell, self.swarm_worker, self.auto_approve):
+                    self.tool_phone, self.tool_swarm, self.swarm_shell, self.swarm_worker, self.auto_approve):
             tools.addWidget(box)
         tools_wrap = QWidget()
         tools_wrap.setLayout(tools)
@@ -863,6 +869,7 @@ class AgentForm(QWidget):
             "tool_shell": self.tool_shell.isChecked(),
             "tool_media": self.tool_media.isChecked() and self._media_allowed,
             "tool_audio": self.tool_audio.isChecked() and self._media_allowed,
+            "tool_phone": self.tool_phone.isChecked(),
             "auto_approve_tools": self.auto_approve.isChecked(),
             "tool_swarm": self.tool_swarm.isChecked() and not self.swarm_worker.isChecked(),
             "swarm_shell": self.tool_swarm.isChecked() and self.swarm_shell.isChecked()

@@ -31,6 +31,7 @@ _BOOL_FIELDS = (
     "tool_shell",
     "tool_media",
     "tool_audio",
+    "tool_phone",
     "auto_approve_tools",
     "tool_swarm",
     "swarm_shell",

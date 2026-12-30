@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
@@ -53,6 +54,17 @@ class ShellScreenshotTest {
             SystemClock.sleep(400)
             shot(context, "01-first-run")
 
+            onView(withId(R.id.local_model)).perform(click())
+            waitFor(withText("Local model"))
+            SystemClock.sleep(400)
+            shot(context, "05-local-model")
+            // Local model is its own activity on top of the shell, so Back has to go
+            // to the foreground activity, the way a user's Back press does. Sending it
+            // to MainActivity's dispatcher ran the setup screen's Back instead, which
+            // finishes the shell on first run and leaves Local model on screen.
+            Espresso.pressBack()
+            waitFor(withText(R.string.test_connection))
+
             onView(withId(R.id.server_url)).perform(replaceText("http://127.0.0.1:1"), closeSoftKeyboard())
             onView(withId(R.id.save_open)).perform(click())
             waitFor(withText(R.string.error_title))
@@ -68,6 +80,11 @@ class ShellScreenshotTest {
             waitForWebReady(activity)
             SystemClock.sleep(600)
             shot(context, "03-loaded")
+
+            instrumentation.runOnMainSync { activity.openPhoneSettingsForTest() }
+            waitFor(withText("Chat head"))
+            SystemClock.sleep(400)
+            shot(context, "04-phone-control")
         } catch (error: Throwable) {
             try {
                 shot(context, "failure")

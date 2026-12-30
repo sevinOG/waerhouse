@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Phone control</string>
+    <string name="ctrl_title">Phone control</string>
+    <string name="a11y_service_label">Waerhouse phone control</string>
+    <string name="a11y_service_description">Lets Waerhouse read the current screen as a text feed and perform taps, typing, and navigation that you request in chat. No root.</string>
+    <string name="channel_control">Phone control</string>
+    <string name="notif_title">Phone control is ready</string>
+    <string name="notif_idle">Chat head active. Reply to send a command.</string>
+    <string name="notif_head_hidden">Chat head hidden. Show it from this notification.</string>
+    <string name="notif_running">Running: %1$s</string>
+    <string name="notif_paused">Control paused</string>
+    <string name="action_open_chat">Open chat</string>
+    <string name="action_show_head">Show chat head</string>
+    <string name="action_quit">Quit phone control</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_reply">Command</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_deny">Deny</string>
+    <string name="action_allow_screenshot">Allow screenshot</string>
+    <string name="channel_capture">Phone control screenshot consent</string>
+    <string name="notif_capture_title">Phone control needs screenshot permission</string>
+    <string name="notif_capture_text">Tap to allow a one-time screen capture so phone control can see this screen.</string>
+    <string name="restricted_settings_note">On Android 13+, sideloaded apps must open App info and tap Allow restricted settings before Accessibility can be enabled.</string>
+</resources>

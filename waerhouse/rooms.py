@@ -264,26 +264,62 @@ def _word_char(ch: str) -> bool:
     return ch.isalnum() or ch == "_"
 
 
+def _name_aliases(name: str) -> list[str]:
+    """Lowercase name forms that identify an agent in mentions or plain text.
+
+    Always includes the full name. For names with a quoted or parenthetical
+    qualifier like `Grok Bot "Lead Dev"` or `Grok Bot (Lead Dev)`, also
+    includes the base prefix (`grok bot`) and inner qualifier (`lead dev`)
+    when at least 3 characters long.
+    """
+    raw = (name or "").strip().lower()
+    if not raw:
+        return []
+    out = [raw]
+    for pattern in (
+        r'^([^"()]+?)\s*"([^"]+)"\s*$',
+        r"^([^'()]+?)\s*'([^']+)'\s*$",
+        r"^([^()]+?)\s*\(([^)]+)\)\s*$",
+    ):
+        match = re.match(pattern, raw)
+        if match:
+            for part in (match.group(1).strip(), match.group(2).strip()):
+                if len(part) >= 3 and part not in out:
+                    out.append(part)
+            break
+    return out
+
+
+def _matches_agent_name(low: str, agent) -> bool:
+    for alias in _name_aliases(getattr(agent, "name", "") or ""):
+        if re.search(rf"(?<![\w]){re.escape(alias)}(?![\w])", low):
+            return True
+    return False
+
+
 def match_mentions(text: str, agents: list) -> tuple[list, bool]:
     """Agents @mentioned in text, in order, by longest case-insensitive name match.
 
     Names may contain spaces ("agent 2"). "@Agent" never swallows "@agent 2" because
-    the longest name that fits wins. Returns (agents, mentioned_all).
+    the longest name that fits wins. Quoted/parenthetical base names like
+    `@Grok Bot` for `Grok Bot "Lead Dev"` also match when no longer name fits.
+    Returns (agents, mentioned_all).
     """
     raw = text or ""
     low = raw.lower()
-    names = sorted(
-        ((agent.name.strip().lower(), agent) for agent in agents if (agent.name or "").strip()),
-        key=lambda pair: len(pair[0]),
-        reverse=True,
-    )
+    candidates: list[tuple[str, bool, object]] = []
+    for agent in agents:
+        aliases = _name_aliases(getattr(agent, "name", "") or "")
+        for idx, alias in enumerate(aliases):
+            candidates.append((alias, idx == 0, agent))
+    candidates.sort(key=lambda item: (len(item[0]), item[1]), reverse=True)
     picked: list = []
     everyone = False
     index = low.find("@")
     while index != -1:
         rest = low[index + 1:]
         hit = None
-        for name, agent in names:
+        for name, _is_full, agent in candidates:
             if rest.startswith(name) and (len(rest) == len(name) or not _word_char(rest[len(name)])):
                 hit = agent
                 break
@@ -360,13 +396,15 @@ def select_repliers(members: list, text: str, *, hop: int, previous_speaker_ids:
         return list(enabled)
     if hits:
         return hits
+    mode = (default_reply or "first").strip()
+    if mode == "all":
+        return _default_pick(enabled, mode)
     chosen = [agent for agent in enabled if agent.reply_mode == "always"]
     low = (text or "").lower()
     for agent in enabled:
         if agent.reply_mode != "auto" or agent in chosen:
             continue
-        name = (agent.name or "").strip().lower()
-        if name and re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", low):
+        if _matches_agent_name(low, agent):
             chosen.append(agent)
     if not chosen and _is_question(text):
         chosen = [agent for agent in enabled if agent.reply_mode == "auto"]
@@ -400,8 +438,7 @@ def merge_reply_target(repliers: list, members: list, text: str, reply_to: str,
     for agent in enabled:
         if agent.id in seen or agent.reply_mode != "auto":
             continue
-        name = (agent.name or "").strip().lower()
-        if name and re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", low):
+        if _matches_agent_name(low, agent):
             merged.append(agent)
             seen.add(agent.id)
     return merged
@@ -726,7 +763,8 @@ def _request_wording_text(user_text: str, history: list | None, run_id: str = ""
 
 
 def allowed_tool_names(agent, media: bool = True, silent: bool = False, audio: list[str] | None = None,
-                       watch: bool = False, sandbox_locked: bool = False, main: bool = False) -> list[str]:
+                       watch: bool = False, sandbox_locked: bool = False, main: bool = False,
+                       phone: bool = False, discord_bridge: bool = False) -> list[str]:
     """The tools an agent is offered: one group per checked toolset (the Kind dropdown is gone).
     `silent` adds `done`, the choice to post nothing, in a group chat. `audio` is which audio kinds ("sfx", "music") are
     really available to the agent right now (default: whatever its own settings select); the Audio tools box is its
@@ -771,6 +809,14 @@ def allowed_tool_names(agent, media: bool = True, silent: bool = False, audio: l
         names.append("watch_video")
     if getattr(agent, "tool_swarm", False) and not getattr(agent, "swarm_worker", False):
         names.append("process_swarm")  # a swarm worker never starts a swarm of its own
+    if phone and getattr(agent, "tool_phone", False):
+        from waerhouse.mobile.phone_bridge import PHONE_TOOLS
+
+        names.extend(PHONE_TOOLS)
+    if discord_bridge:
+        from waerhouse.eche.discord_tools import DISCORD_TOOLS
+
+        names.extend(DISCORD_TOOLS)
     if silent:
         names.append("done")
     return names
@@ -900,6 +946,11 @@ class RoomEngine:
         # The phone server sets this. It receives token deltas from the same turn the desktop runs.
         self.reply_listener = None
         install_tools()
+        self.phone_bridge = None
+
+    def _phone_client(self, room_id: str) -> bool:
+        bridge = getattr(self, "phone_bridge", None)
+        return bool(bridge is not None and bridge.is_apk(room_id))
 
     def _xai_key(self) -> str:
         """The user's xAI key (for the Grok check fallback), or ''. Never logged."""
@@ -1141,11 +1192,13 @@ class RoomEngine:
                 if why:
                     self._collab_pause(room, run, why)
                     return
+            exclude_poster = bool(run.posted_by) and (hop == 0 or run.source == "eche")
+            hop_members = [a for a in members if a.id != run.posted_by] if exclude_poster else members
             repliers = select_repliers(
-                members, route_text, hop=hop, previous_speaker_ids=previous_ids,
+                hop_members, route_text, hop=hop, previous_speaker_ids=previous_ids,
                 replies=replies, default_reply=default_reply,
             )
-            if hop == 0 and run.posted_by:
+            if exclude_poster:
                 repliers = [a for a in repliers if a.id != run.posted_by]  # never answers its own post
             if hop == 0 and addressed and target_member is not None:
                 repliers = merge_reply_target(
@@ -1582,6 +1635,18 @@ class RoomEngine:
         self._emit("delegation_done", **payload)
         deleg.notify_hooks(payload)
 
+    def _discord_bridge_ready(self, agent) -> bool:
+        bridge = getattr(self, "discord_bridge", None)
+        if bridge is None or not bridge.has_channels():
+            return False
+        try:
+            eche_id = str(self.store.settings().get("eche_agent_id") or "")
+            if eche_id and getattr(agent, "id", "") == eche_id:
+                return False
+        except Exception:
+            pass
+        return True
+
     def _trigger_or_skip(self, room, agent, run, *, hop, posted, bot_cap, turn_cap, spoke_count,
                          explicit, explicit_names, enabled_members, bot_pointed):
         """The Trigger for this agent, or None when the engine is skipping the turn (already logged)."""
@@ -1595,8 +1660,12 @@ class RoomEngine:
         if not collab and hop > 0 and (posted >= bot_cap or spoke_count.get(agent.id, 0) >= turn_cap):
             self._log_skip(room, agent, run, "bot-to-bot chain cap" if posted >= bot_cap else "turn cap per agent")
             return None
+        if hop > 0 and getattr(agent, "provider_id", "") == "eche" and spoke_count.get(agent.id, 0) > 0:
+            self._log_skip(room, agent, run, "Eche already answered this run")
+            return None
+        owner_eche_post = (hop == 0 and bool(run.posted_by) and run.origin == "owner" and run.source == "eche")
         trig = Trigger(
-            from_bot=hop > 0 or bool(run.posted_by),
+            from_bot=hop > 0 or (bool(run.posted_by) and not owner_eche_post),
             not_for_me=False if collab else bool(
                 explicit is not None and agent.id not in explicit and agent.id not in bot_pointed
             ),
@@ -1945,6 +2014,8 @@ class RoomEngine:
                     audio=audio_kinds(agent, provider) if media_ok else [],
                     watch=bool(self._watch_info(room["id"], agent, provider) if media_ok else None),
                     sandbox_locked=locked, main=is_main,
+                    phone=self._phone_client(room["id"]),
+                    discord_bridge=self._discord_bridge_ready(agent),
                 )
             except Exception:
                 provider = None
@@ -2149,7 +2220,9 @@ class RoomEngine:
             reply_media = self._reply_media(room, run) if media_ok else None
             locked, is_main = _turn_flags(self.store, room, agent)
             names = allowed_tool_names(agent, media=media_ok, silent=silent_tool, audio=kinds_audio,
-                                       watch=bool(watch_info), sandbox_locked=locked, main=is_main)
+                                       watch=bool(watch_info), sandbox_locked=locked, main=is_main,
+                                       phone=self._phone_client(room["id"]),
+                                       discord_bridge=self._discord_bridge_ready(agent))
             if "make_media" in names and self._status_known(provider) and not self._media_status(agent, provider):
                 names.remove("make_media")  # no provider can make anything right now (nothing downloaded, no key)
 
@@ -3167,7 +3240,8 @@ class RoomEngine:
             "swarm": bool(tools and getattr(agent, "tool_swarm", False) and not getattr(agent, "swarm_worker", False)),
             # act, don't announce: for every agent that has a real tool this turn, in every response mode
             "act": bool(tools and [n for n in allowed_tool_names(
-                agent, media=media_ok, audio=kinds_audio, sandbox_locked=locked, main=is_main)
+                agent, media=media_ok, audio=kinds_audio, sandbox_locked=locked, main=is_main,
+                phone=self._phone_client(str((room or {}).get("id") or "")))
                                    if n != "done"]),
             "tools": tools,
             "files": bool(tools and getattr(agent, "tool_files", False)),
@@ -3589,6 +3663,13 @@ class RoomEngine:
             "allow_fetch": agent.tool_fetch,
             "allow_files": agent.tool_files,
             "allow_shell": bool(agent.tool_shell),
+            "allow_phone": bool(getattr(agent, "tool_phone", False) and self._phone_client(room["id"])),
+            "phone_bridge": getattr(self, "phone_bridge", None),
+            "discord_bridge": getattr(self, "discord_bridge", None),
+            "agent_id": str(getattr(agent, "id", "") or ""),
+            "agent_name": str(getattr(agent, "name", "") or "Agent"),
+            "room_id": str(room.get("id") or ""),
+            "room_name": str(room.get("name") or ""),
             "allow_media": bool(agent.tool_media and media_ok),
             "workspace": str(_room_workspace(self.store, room)),
             "sandbox_locked": room.get("sandbox_locked") is not False,

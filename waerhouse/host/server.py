@@ -252,10 +252,16 @@ class Host:
         self._abandon_stale_bridge_requests()
         self._report_gpu_crash()
         self._publish_gpu_resident()
+        from waerhouse.eche.bridge_api import BridgeRateLimiter, BridgeRunBuffer, DiscordOutboxBridge, IdempotencyCache
         from waerhouse.eche.process import EcheProcess
         from waerhouse.providers.eche import set_running
 
-        self.eche = EcheProcess(self.store.home, xai_key=self._eche_xai_key)
+        self._bridge_rate = BridgeRateLimiter()
+        self._bridge_idem = IdempotencyCache()
+        self._bridge_runs = BridgeRunBuffer()
+        self._discord_bridge = DiscordOutboxBridge()
+        self.engine.discord_bridge = self._discord_bridge
+        self.eche = EcheProcess(self.store.home, xai_key=self._eche_xai_key, bridge_url=self.base_url)
         set_running(lambda: self.eche.running)
 
     def _eche_xai_key(self) -> str:
@@ -564,6 +570,13 @@ class Host:
             stored = str(device.get("token_hash") or "")
             if len(stored) == len(digest) and hmac.compare_digest(stored, digest):
                 return "device:" + str(device.get("id") or "")
+        eche = getattr(self, "eche", None)
+        if eche is not None and eche.running and eche.key:
+            from waerhouse.eche.bridge_api import derive_bridge_token
+
+            expected = derive_bridge_token(eche.key)
+            if len(token) == len(expected) and hmac.compare_digest(token, expected):
+                return "eche_bridge"
         return None
 
     def cloud_model_list(self, slot: str, *, refresh: bool = False) -> dict:
@@ -1582,10 +1595,13 @@ class Host:
 
     def post_message(self, room_id: str, text: str, images: list | None = None, reply_to: str = "",
                     reply_media_id: str = "", reply_message_id: str = "", target_agent_id: str = "",
-                    *, source: str = "desktop", ui_tab: str = "") -> dict:
+                    *, source: str = "desktop", ui_tab: str = "", phone_apk: bool = False) -> dict:
         room = self.store.get_room(room_id)
         if room is None:
             raise KeyError(room_id)
+        bridge = getattr(self.engine, "phone_bridge", None)
+        if bridge is not None:
+            bridge.note_client(room_id, bool(phone_apk))
         media_ids: list[str] = []
         if images:
             if not media_allowed(load_profile(self.store.home)):
@@ -1795,7 +1811,9 @@ class Host:
         return out
 
     def post_as_agent(self, room: dict, agent_id: str, text: str, *, run: bool = True,
-                      origin: str = "agent", source: str = "bridge") -> dict:
+                      origin: str = "agent", source: str = "bridge",
+                      discord_channel_id: str = "", discord_message_id: str = "",
+                      run_id: str = "", bridge_track: bool = False) -> dict:
         """The agent's own message in the room (no prompt), then, unless run is False, a run that treats it as a new
         room message: others answer, the posting agent sits out round one (no reply to itself)."""
         row = self.store.get_agent(agent_id) or {}
@@ -1805,10 +1823,15 @@ class Host:
         )
         out = {"message": message, "run_id": ""}
         if run:
-            started = self._start_run(room, "", "", Run(
-                id=new_id(), room_id=room["id"], posted_by=agent_id, post_text=text,
+            run_obj = Run(
+                id=run_id or new_id(), room_id=room["id"], posted_by=agent_id, post_text=text,
                 origin=origin, source=source,
-            ))
+                discord_channel_id=str(discord_channel_id or ""),
+                discord_message_id=str(discord_message_id or ""),
+            )
+            if bridge_track:
+                self._bridge_runs.add(run_obj)
+            started = self._start_run(room, "", "", run_obj)
             out["run_id"] = started.id
         return out
 
@@ -2010,7 +2033,46 @@ class Handler(BaseHTTPRequestHandler):
     def _onboarded(self) -> bool:
         return load_profile(self.host.store.home) is not None
 
+    def _bridge_send(self, code: int, payload: dict) -> None:
+        self._send(code, payload, content_type="application/json; charset=utf-8")
+
+    def _bridge_error(self, code: int, error: str, detail: str, **extra) -> None:
+        body = {"error": error, "detail": detail}
+        body.update(extra)
+        self._bridge_send(code, body)
+
+    def _bridge_body(self) -> dict | None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        raw = self.rfile.read(length) if length > 0 else b""
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return data if isinstance(data, dict) else None
+
     def _guard(self, path: str) -> bool:
+        if path.startswith("/api/v1/eche-bridge/"):
+            client_ip = str((getattr(self, "client_address", None) or ("",))[0])
+            if client_ip not in {"127.0.0.1", "::1"}:
+                self._bridge_error(403, "forbidden", "loopback only")
+                return False
+            who = self._auth()
+            if who is None:
+                self._bridge_error(401, "unauthorized", "invalid bridge token")
+                return False
+            self._who = who
+            if who not in {"eche_bridge", "host"}:
+                self._bridge_error(403, "forbidden", "forbidden")
+                return False
+            if not self._onboarded():
+                self._bridge_error(409, "onboarding_required", "profile not onboarded")
+                return False
+            return True
         if path == "/api/v1/pair":
             return True
         who = self._auth()
@@ -2018,6 +2080,9 @@ class Handler(BaseHTTPRequestHandler):
             self._error(401, "unauthorized")
             return False
         self._who = who
+        if who == "eche_bridge":
+            self._bridge_error(403, "forbidden", "bridge token is scoped to /api/v1/eche-bridge/")
+            return False
         if path in {"/api/v1/profile", "/api/v1/openapi.json"}:
             return True
         if not self._onboarded():
@@ -2113,6 +2178,9 @@ class Handler(BaseHTTPRequestHandler):
             self._error(500, "error")
 
     def _get(self, path: str, query: dict) -> None:
+        if path.startswith("/api/v1/eche-bridge/"):
+            self._get_eche_bridge(path, query)
+            return
         host = self.host
         if path == "/api/v1/openapi.json":
             self._send(200, openapi())
@@ -2315,6 +2383,9 @@ class Handler(BaseHTTPRequestHandler):
             return {"models": [], "error": reason}
 
     def _post(self, path: str) -> None:
+        if path.startswith("/api/v1/eche-bridge/"):
+            self._post_eche_bridge(path)
+            return
         host = self.host
         body = self._body()
         if path == "/api/v1/pair":
@@ -2458,6 +2529,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, result)
 
     def _put(self, path: str) -> None:
+        if path.startswith("/api/v1/eche-bridge/"):
+            self._put_eche_bridge(path)
+            return
         parts = path.split("/")
         if len(parts) == 6 and parts[3] == "agents" and parts[5] == "avatar":
             import base64
@@ -2892,10 +2966,329 @@ class Handler(BaseHTTPRequestHandler):
     def _add_member(self, room_id: str, body: dict) -> None:
         self._send(200, add_room_member(self.host, room_id, str(body.get("agent_id") or "")))
 
+    def _get_eche_bridge(self, path: str, query: dict) -> None:
+        from waerhouse.eche.bridge_api import (
+            eligible_rooms,
+            format_bridge_message,
+            resolve_designated_agent,
+            room_is_eligible,
+        )
+
+        host = self.host
+        ok_rate, retry_after = host._bridge_rate.check_get()
+        if not ok_rate:
+            self._bridge_error(429, "rate_limited", "Too many bridge requests; wait a moment.", retry_after_s=retry_after)
+            return
+        agent, err = resolve_designated_agent(host.store)
+        if agent is None:
+            self._bridge_error(409, "no_eche_agent", err)
+            return
+        agent_id = str(agent.get("id") or "")
+        agent_name = str(agent.get("name") or "")
+
+        parts = path.split("/")
+        if path == "/api/v1/eche-bridge/discord/outbox":
+            if getattr(self, "_who", "") != "eche_bridge":
+                self._bridge_error(403, "forbidden", "eche bridge token required")
+                return
+            items = host._discord_bridge.pending_items()
+            self._bridge_send(200, {"items": items})
+            return
+
+        if path == "/api/v1/eche-bridge/rooms":
+            rooms = eligible_rooms(host.store, agent_id)
+            try:
+                record("eche_bridge_rooms", required=True, room_id="", agent_id=agent_id, run_id="", chars=0, outcome="ok")
+            except AuditError:
+                self._bridge_error(500, "audit", "audit write failed")
+                return
+            self._bridge_send(200, {"agent": {"id": agent_id, "name": agent_name}, "rooms": rooms})
+            return
+
+        if len(parts) == 6 and parts[4] == "runs" and parts[5]:
+            run_id = parts[5]
+            run = host.runs.get(run_id) or host._bridge_runs.get(run_id)
+            if run is None:
+                self._bridge_error(404, "not_found", "unknown run")
+                return
+            room = host.store.get_room(run.room_id)
+            if room is None or not room_is_eligible(host.store, room, agent_id):
+                self._bridge_error(404, "not_found", "unknown run")
+                return
+            after = (query.get("after") or [""])[0]
+            include_tools = str((query.get("include_tools") or [""])[0]).lower() in {"1", "true", "yes"}
+            allowed_kinds = {"chat", "error", "tool"} if include_tools else {"chat", "error"}
+            all_rows = host.store._read_messages(run.room_id)
+            if after:
+                idx = next((i for i, m in enumerate(all_rows) if str(m.get("id") or "") == after), None)
+                if idx is not None:
+                    all_rows = all_rows[idx + 1:]
+            msgs = [
+                format_bridge_message(m)
+                for m in all_rows
+                if str(m.get("run_id") or "") == run_id and str(m.get("kind") or "") in allowed_kinds
+            ]
+            finished = run.finished.is_set()
+            cancelled = run.cancel.is_set()
+            superseded = run.superseded.is_set()
+            if not finished:
+                status = "running"
+            elif cancelled:
+                status = "cancelled"
+            elif superseded:
+                status = "superseded"
+            else:
+                status = "completed"
+            try:
+                record("eche_bridge_run", required=True, room_id=run.room_id, agent_id=agent_id, run_id=run.id, chars=0, outcome=status)
+            except AuditError:
+                self._bridge_error(500, "audit", "audit write failed")
+                return
+            self._bridge_send(200, {
+                "run_id": run.id,
+                "room_id": run.room_id,
+                "status": status,
+                "hop": int(getattr(run, "hop", 0) or 0),
+                "cancelled": cancelled,
+                "superseded": superseded,
+                "finished": finished,
+                "messages": msgs,
+            })
+            return
+
+        if len(parts) == 7 and parts[4] == "rooms" and parts[6] == "messages" and parts[5]:
+            room_id = parts[5]
+            room = host.store.get_room(room_id)
+            if room is None:
+                self._bridge_error(404, "not_found", "unknown room")
+                return
+            if not room_is_eligible(host.store, room, agent_id):
+                self._bridge_error(403, "forbidden", "room not eligible")
+                return
+            after = (query.get("after") or [""])[0]
+            try:
+                limit = max(1, min(50, int((query.get("limit") or ["25"])[0])))
+            except ValueError:
+                limit = 25
+            rows = [
+                m for m in host.store._read_messages(room_id)
+                if str(m.get("kind") or "") in {"chat", "error"}
+            ]
+            if after:
+                idx = next((i for i, m in enumerate(rows) if str(m.get("id") or "") == after), None)
+                rows = rows[idx + 1:idx + 1 + limit] if idx is not None else rows[-limit:]
+            else:
+                rows = rows[-limit:]
+            try:
+                record("eche_bridge_messages", required=True, room_id=room_id, agent_id=agent_id, run_id="", chars=0, outcome="ok")
+            except AuditError:
+                self._bridge_error(500, "audit", "audit write failed")
+                return
+            self._bridge_send(200, {
+                "room": {"id": room_id, "name": str(room.get("name") or "")},
+                "messages": [format_bridge_message(m) for m in rows],
+            })
+            return
+
+        self._bridge_error(404, "not_found", "unknown endpoint")
+
+    def _put_eche_bridge(self, path: str) -> None:
+        if getattr(self, "_who", "") != "eche_bridge":
+            self._bridge_error(403, "forbidden", "eche bridge token required")
+            return
+        if path != "/api/v1/eche-bridge/discord/catalog":
+            self._bridge_error(404, "not_found", "unknown endpoint")
+            return
+        body = self._bridge_body()
+        if body is None:
+            self._bridge_error(400, "bad_request", "malformed json")
+            return
+        guilds = body.get("guilds")
+        if not isinstance(guilds, list):
+            self._bridge_error(400, "bad_request", "guilds must be a list")
+            return
+        summary = self.host._discord_bridge.update_catalog(guilds)
+        try:
+            record(
+                "eche_bridge_discord_catalog",
+                required=True,
+                guild_count=summary["guild_count"],
+                channel_count=summary["channel_count"],
+                outcome="ok",
+            )
+        except AuditError:
+            self._bridge_error(500, "audit", "audit write failed")
+            return
+        self._bridge_send(200, summary)
+
+    def _post_eche_bridge(self, path: str) -> None:
+        from waerhouse.eche.bridge_api import (
+            MAX_TEXT_CHARS,
+            format_bridge_message,
+            parse_snowflake,
+            resolve_designated_agent,
+            room_is_eligible,
+            validate_client_request_id,
+        )
+
+        host = self.host
+        parts = path.split("/")
+        if len(parts) == 8 and parts[4] == "discord" and parts[5] == "outbox" and parts[7] == "ack" and parts[6]:
+            if getattr(self, "_who", "") != "eche_bridge":
+                self._bridge_error(403, "forbidden", "eche bridge token required")
+                return
+            item_id = parts[6]
+            body = self._bridge_body()
+            if body is None:
+                self._bridge_error(400, "bad_request", "malformed json")
+                return
+            ack = host._discord_bridge.ack_item(
+                item_id,
+                status=str(body.get("status") or "failed"),
+                detail=str(body.get("detail") or ""),
+                discord_message_id=str(body.get("discord_message_id") or ""),
+            )
+            if ack is None:
+                self._bridge_error(404, "not_found", "unknown outbox item")
+                return
+            try:
+                record(
+                    "eche_bridge_discord_ack",
+                    required=True,
+                    item_id=ack["id"],
+                    agent_id=ack["agent_id"],
+                    channel_id=ack["channel_id"],
+                    guild_id=ack["guild_id"],
+                    outcome=ack["status"],
+                )
+            except AuditError:
+                self._bridge_error(500, "audit", "audit write failed")
+                return
+            self._bridge_send(200, ack)
+            return
+
+        if not (len(parts) == 7 and parts[4] == "rooms" and parts[6] == "messages" and parts[5]):
+            self._bridge_error(404, "not_found", "unknown endpoint")
+            return
+        room_id = parts[5]
+
+        agent, err = resolve_designated_agent(host.store)
+        if agent is None:
+            self._bridge_error(409, "no_eche_agent", err)
+            return
+        agent_id = str(agent.get("id") or "")
+        agent_name = str(agent.get("name") or "")
+
+        body = self._bridge_body()
+        if body is None:
+            self._bridge_error(400, "bad_request", "malformed json")
+            return
+
+        raw_text = body.get("text")
+        if raw_text is None or not isinstance(raw_text, str):
+            self._bridge_error(400, "bad_request", "text is required")
+            return
+        text = raw_text.strip()
+        if not text:
+            self._bridge_error(400, "bad_request", "text is required")
+            return
+        if len(text) > MAX_TEXT_CHARS:
+            self._bridge_error(413, "payload_too_large", f"text exceeds {MAX_TEXT_CHARS} chars")
+            return
+
+        req_ok, req_id = validate_client_request_id(body.get("client_request_id"))
+        if not req_ok:
+            self._bridge_error(400, "bad_request", "invalid client_request_id")
+            return
+
+        want_run_raw = body.get("run", True)
+        if not isinstance(want_run_raw, bool):
+            self._bridge_error(400, "bad_request", "run must be a boolean")
+            return
+        want_run = want_run_raw
+
+        dc_id = parse_snowflake(body.get("discord_channel_id"))
+        dm_id = parse_snowflake(body.get("discord_message_id"))
+
+        room = host.store.get_room(room_id)
+        if room is None:
+            self._bridge_error(404, "not_found", "unknown room")
+            return
+        if not room_is_eligible(host.store, room, agent_id):
+            self._bridge_error(403, "forbidden", "room not eligible")
+            return
+
+        if req_id:
+            cached = host._bridge_idem.get(room_id, req_id)
+            if cached is not None:
+                self._bridge_send(cached[0], cached[1])
+                return
+
+        ok_rate, retry_after = host._bridge_rate.check_send(room_id)
+        if not ok_rate:
+            try:
+                record("eche_bridge_send", required=False, room_id=room_id, agent_id=agent_id, run_id="", chars=len(text), outcome="rate_limited")
+            except Exception:
+                pass
+            self._bridge_error(429, "rate_limited", "Too many Waerhouse sends; wait a moment.", retry_after_s=retry_after)
+            return
+
+        others = []
+        for mid in (room.get("member_ids") or []):
+            sid = str(mid or "")
+            if not sid or sid == agent_id:
+                continue
+            other = host.store.get_agent(sid)
+            if other is not None and bool(other.get("enabled", True)):
+                others.append(other)
+
+        should_run = bool(want_run and others)
+        if not want_run:
+            status, http_code = "posted", 200
+        elif not others:
+            status, http_code = "posted_no_other_members", 200
+        else:
+            status, http_code = "run_started", 202
+
+        planned_run_id = new_id() if should_run else ""
+        try:
+            record("eche_bridge_send", required=True, room_id=room_id, agent_id=agent_id, run_id=planned_run_id, chars=len(text), outcome=status)
+        except AuditError:
+            self._bridge_error(500, "audit", "audit write failed")
+            return
+
+        res = host.post_as_agent(
+            room,
+            agent_id,
+            text,
+            run=should_run,
+            origin="owner",
+            source="eche",
+            discord_channel_id=dc_id,
+            discord_message_id=dm_id,
+            run_id=planned_run_id,
+            bridge_track=should_run,
+        )
+        msg = format_bridge_message(res["message"])
+        payload = {
+            "status": status,
+            "room": {"id": room_id, "name": str(room.get("name") or "")},
+            "agent": {"id": agent_id, "name": agent_name},
+            "message": msg,
+            "run_id": res["run_id"],
+            "after_message_id": msg["id"],
+        }
+        if req_id:
+            host._bridge_idem.put(room_id, req_id, http_code, payload)
+        self._bridge_send(http_code, payload)
+
     def _events(self) -> None:
         who = self._auth()
         if who is None:
             self._error(401, "unauthorized")
+            return
+        if who == "eche_bridge":
+            self._bridge_error(403, "forbidden", "bridge token is scoped to /api/v1/eche-bridge/")
             return
         if not self._onboarded():
             self._error(409, "onboarding_required")

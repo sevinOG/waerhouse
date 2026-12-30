@@ -29,7 +29,7 @@ PRESETS = {
 KINDS = ("chat", "media", "tools")
 REPLY_MODES = ("always", "mention", "auto")
 TOOLSETS_V = 1  # 1 = the checkboxes are the truth; 0 = saved with the Kind dropdown
-TOOL_KEYS = ("tool_search", "tool_fetch", "tool_files", "tool_shell", "tool_media", "tool_audio")
+TOOL_KEYS = ("tool_search", "tool_fetch", "tool_files", "tool_shell", "tool_media", "tool_audio", "tool_phone")
 
 
 @dataclass
@@ -49,6 +49,7 @@ class Agent:
     tool_shell: bool = False
     tool_media: bool = False
     tool_audio: bool = False  # Audio tools (sound for a video, music, spoken lines): a class of its own, independent of tool_media
+    tool_phone: bool = False  # Phone control: tap, type, and read the screen. Off until the user checks it.
     media_provider: str = "auto"  # Media tools (image, video): auto | native | local | cloud (see media_providers)
     audio_provider: str = "auto"  # Audio tools (sound, music, voice): the same choices
     reply_mode: str = "auto"
@@ -82,8 +83,8 @@ class Agent:
 
         row["media_provider"] = normalize_choice(self.media_provider)
         row["audio_provider"] = normalize_choice(self.audio_provider)
-        for key in ("tool_search", "tool_fetch", "tool_files", "tool_shell", "tool_media", "tool_audio", "enabled",
-                    "auto_approve_tools", "tool_swarm", "swarm_shell", "swarm_worker", "unique_key"):
+        for key in ("tool_search", "tool_fetch", "tool_files", "tool_shell", "tool_media", "tool_audio", "tool_phone",
+                    "enabled", "auto_approve_tools", "tool_swarm", "swarm_shell", "swarm_worker", "unique_key"):
             row[key] = bool(row[key])
         row["unique_key_hint"] = str(self.unique_key_hint or "")[:12] if self.unique_key else ""
         apply_kind_limits(row)
