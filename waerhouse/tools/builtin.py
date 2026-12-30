@@ -2017,6 +2017,12 @@ def install() -> None:
     from waerhouse.eche.discord_tools import install_discord_bridge_tools
 
     install_discord_bridge_tools()
+    from waerhouse.features import media_editor_package_present
+
+    if media_editor_package_present():
+        from waerhouse.media.tools import register_media_tools
+
+        register_media_tools()
     _INSTALLED[0] = True
 
 

@@ -365,18 +365,6 @@ PROVIDER_MODELS = {
     "p_local": ["qwen2.5-27b-instruct-q4_k_m.gguf", "llama-3.3-70b-instruct-q4_k_m.gguf", "mistral-small-24b-q5_k_m.gguf"],
     "p_bridge": ["grok-bot"],
 }
-AI_PICKER_STATE = {
-    "enabled": True,
-    "provider": "waerhouse:Scout",
-    "model": "grok-4",
-    "updated_ts": "2026-12-24T17:30:00",
-}
-AI_PICKER_MODELS = {
-    "grokbot": ["grok-bot", "Trading Boss"],
-    "waerhouse:Scout": ["grok-4", "grok-3-mini", "grok-3"],
-    "waerhouse:Hero": ["qwen2.5-27b-instruct-q4_k_m.gguf", "mistral-small-24b-q5_k_m.gguf"],
-}
-
 ECHE_FEED: list = []
 ECHE_FEED_SEQ = 0
 _ECHE_SCRIPT = [
@@ -870,23 +858,6 @@ class Handler(BaseHTTPRequestHandler):
                 "running": bool(ECHE["running"]),
             })
             return
-        if path == "/api/v1/trading/ai-picker":
-            if not self._device():
-                return
-            AI_PICKER_STATE["enabled"] = bool(body.get("enabled"))
-            AI_PICKER_STATE["provider"] = str(body.get("provider") or "grokbot")
-            AI_PICKER_STATE["model"] = str(body.get("model") or "")
-            self._json(200, {
-                "settings": dict(AI_PICKER_STATE),
-                "providers": [
-                    {"id": "grokbot", "label": "Grok Bot"},
-                    {"id": "waerhouse:Scout", "label": "Waerhouse: Scout"},
-                    {"id": "waerhouse:Hero", "label": "Waerhouse: Hero"},
-                ],
-                "picker": {"runs_here": True, "interval_min": 15, "last_result": {}},
-                "picks": {"picks": []},
-            })
-            return
         if path == "/api/v1/chats":
             self._create_chat(body)
             return
@@ -1018,44 +989,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/queue":
             self._json(200, {"entries": [{"id": "j1", "client": "eche", "model": ECHE_MODEL_STATE["current"], "state": "running"}]})
             return
-        if path == "/api/v1/trading/status":
-            self._json(200, {
-                "bots": [
-                    {"name": "Memecoin pilot", "state": "running", "detail": "Live · 15m cycle"},
-                    {"name": "Stock desk", "state": "running", "detail": "Paper · market closed"},
-                ],
-                "pnl": {"today_usd": 4.20, "total_usd": 18.55},
-            })
-            return
-        if path == "/api/v1/trading/events":
-            self._json(200, {"events": [], "generation": 1, "latest": 0})
-            return
-        if path == "/api/v1/trading/ai-picker":
-            self._json(200, {
-                "settings": dict(AI_PICKER_STATE),
-                "providers": [
-                    {"id": "grokbot", "label": "Grok Bot"},
-                    {"id": "waerhouse:Scout", "label": "Waerhouse: Scout"},
-                    {"id": "waerhouse:Hero", "label": "Waerhouse: Hero"},
-                ],
-                "picker": {"runs_here": True, "interval_min": 15, "last_result": {}},
-                "picks": {"picks": [
-                    {"pick_id": "aip_1", "symbol": "BONK", "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-                     "ts_et": "2026-12-24T17:15:00", "decision": "bought", "outcome": "open", "confidence": 0.78,
-                     "source": "waerhouse:Scout", "model": "grok-4", "thesis": "Momentum breakout on volume."}
-                ]},
-            })
-            return
-        if path == "/api/v1/trading/ai-picker/models":
-            prov = (query.get("provider") or ["grokbot"])[0]
-            self._json(200, {
-                "provider": prov,
-                "models": AI_PICKER_MODELS.get(prov, ["grok-4", "grok-3-mini"]),
-                "default": "",
-                "kind": "xai",
-                "note": "",
-            })
-            return
         if path == "/api/v1/eche/versions/status":
             self._json(200, dict(VER["job"]))
             return
@@ -1063,7 +996,7 @@ class Handler(BaseHTTPRequestHandler):
             device = self._device()
             if not device:
                 return
-            self._json(200, {"device_id": device["device_id"], "device_name": device["device_name"], "features": {"trading": True}})
+            self._json(200, {"device_id": device["device_id"], "device_name": device["device_name"], "features": {}})
             return
         if path == "/api/v1/agent-editor":
             self._json(200, editor_catalog())

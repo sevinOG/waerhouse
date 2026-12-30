@@ -424,6 +424,15 @@ def install(
                 pip(str(python), whisper_req)
             except Exception:
                 say("Optional speech-to-text packages skipped.")
+        # Eche's own window: unpack gui/ from the same archive, after the pinned files were checked,
+        # so the pin's file list stays exactly as it was. A failure here never fails the install.
+        try:
+            from waerhouse.eche.gui_app import add_gui_from_archive
+
+            add_gui_from_archive(staging, blob, commit)
+        except Exception:
+            shutil.rmtree(staging / "gui", ignore_errors=True)
+            shutil.rmtree(staging / "gui.new", ignore_errors=True)
         say("Checking official pins.")
         reason = pins_ok(str(python), staging)
         if str(reason or "") != "":

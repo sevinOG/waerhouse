@@ -907,18 +907,30 @@ class MainWindow(QMainWindow):
 
         self.lab_page = LabPage(self)
         self.settings_page = self._build_settings_page()
-        from waerhouse.features import trading_enabled
+        from waerhouse import extensions as _extensions
+        from waerhouse.ui.extension_page import ExtensionHostPage
+
+        self.extension_pages: dict[str, QWidget] = {}
+        for _ext in _extensions.discover():
+            if not _ext.has_desktop:
+                continue
+            try:
+                _page = _ext.desktop_widget_factory(self, _ext) if _ext.desktop_widget_factory else ExtensionHostPage(_ext, self)
+            except Exception:
+                _page = ExtensionHostPage(_ext, self)
+            self.extension_pages[_ext.id] = _page
+        from waerhouse.features import media_editor_enabled
 
         _init_settings = {}
         try:
             _init_settings = dict(self.client.get_settings() or {})
         except Exception:
             _init_settings = {}
-        self.trading_page = None
-        if trading_enabled(_init_settings):
-            from waerhouse.ui.trading_page import TradingPage
+        self.media_page = None
+        if media_editor_enabled(_init_settings):
+            from waerhouse.ui.media_page import MediaPage
 
-            self.trading_page = TradingPage(self)
+            self.media_page = MediaPage(self)
         self.main_tabs.addTab(self.chat_page, "Chat")
         self.main_tabs.addTab(self.agents_page, "Agents")
         self.main_tabs.addTab(self.eche_page, "Eche")
@@ -930,8 +942,12 @@ class MainWindow(QMainWindow):
         self.resources_page = ResourcesPage(self)
         self.main_tabs.addTab(self.resources_page, "Resources")
         self.main_tabs.addTab(self.settings_page, "Settings")
-        if self.trading_page is not None:
-            self.main_tabs.addTab(self.trading_page, "Trading")
+        if self.media_page is not None:
+            self.main_tabs.addTab(self.media_page, "Media")
+        for _ext in _extensions.registry().desktop_tabs():
+            _page = self.extension_pages.get(_ext.id)
+            if _page is not None:
+                self.main_tabs.addTab(_page, _ext.label)
         self._tab_index = self.main_tabs.currentIndex()
         self._tab_guard = False
         self._agent_nav_guard = False
@@ -956,6 +972,16 @@ class MainWindow(QMainWindow):
         column.setSpacing(0)
         self.title_bar = WindowTitleBar(self)
         column.addWidget(self.title_bar)
+        from waerhouse.ui.update_banner import UpdateBanner
+
+        self.update_banner = UpdateBanner(self)
+        self.update_banner.update_clicked.connect(self._start_app_update)
+        self.update_banner.rollback_clicked.connect(self._rollback_app_update)
+        self.update_banner.dismissed.connect(self._dismiss_app_update)
+        column.addWidget(self.update_banner)
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(60_000)
+        self._update_timer.timeout.connect(self._poll_app_update)
         from waerhouse.ui.nav_rail import NavRail
 
         body = QWidget()
@@ -973,6 +999,7 @@ class MainWindow(QMainWindow):
         body_row.addWidget(self.nav_rail)
         body_row.addWidget(self.main_tabs, 1)
         column.addWidget(body, 1)
+        self._setup_tab_drag()
         self.nav_rail.rebuild()
         self.nav_rail.status_card.clicked.connect(
             lambda: self.main_tabs.setCurrentWidget(self.resources_page))
@@ -1137,15 +1164,306 @@ class MainWindow(QMainWindow):
         known = str(getattr(self, "_main_agent_id", "") or "")
         return bool(agent_id and known and agent_id == known)
 
+    # --- Draggable side-menu tabs: reorder, and pop standalone apps out -------------------
+    def _setup_tab_drag(self) -> None:
+        from waerhouse import standalone as sa
+
+        rail = self.nav_rail
+        keys: dict = {
+            self.chat_page: "chat",
+            self.agents_page: "agents",
+            self.eche_page: "eche",
+            self.models_page: "models",
+            self.lab_page: "lab",
+            self.resources_page: "resources",
+            self.settings_page: "settings",
+        }
+        if getattr(self, "media_page", None) is not None:
+            keys[self.media_page] = "media"
+        for ext_id, page in getattr(self, "extension_pages", {}).items():
+            keys[page] = ext_id
+        rail.tab_keys = keys
+        self._tab_pages_by_key = {key: page for page, key in keys.items()}
+        self._extensions_by_id = {}
+        try:
+            from waerhouse import extensions as _extensions
+
+            self._extensions_by_id = {e.id: e for e in _extensions.registry().desktop_tabs()}
+        except Exception:
+            pass
+        self._popped_tabs: dict = {}   # key -> (original page, placeholder, process or None)
+        self._standalone_procs: dict = {}
+        rail.standalone_lookup = self._standalone_spec
+        try:
+            rail.saved_order = sa.load_tab_order()
+        except Exception:
+            rail.saved_order = []
+        drag = rail._drag()
+        drag.reordered.connect(self._on_tabs_reordered)
+        drag.popped_out.connect(self._on_tab_popped_out)
+        self._popout_timer = QTimer(self)
+        self._popout_timer.setInterval(1500)
+        self._popout_timer.timeout.connect(self._check_popped_tabs)
+
+    def _standalone_spec(self, key: str):
+        from waerhouse import standalone as sa
+
+        return sa.spec_for_tab(key, getattr(self, "_extensions_by_id", {}))
+
+    def _on_tabs_reordered(self, keys: list) -> None:
+        from waerhouse import standalone as sa
+
+        rail = self.nav_rail
+        try:
+            previous = sa.load_tab_order()
+        except Exception:
+            previous = list(rail.saved_order)
+        stored = sa.keep_absent_keys(list(keys), previous)
+        rail.saved_order = stored
+        try:
+            sa.save_tab_order(stored)
+        except Exception:
+            pass
+        current = self.main_tabs.currentWidget()
+        rail.rebuild()
+        if current is not None:
+            rail.sync()
+
+    def _on_tab_popped_out(self, key: str) -> None:
+        from waerhouse import standalone as sa
+
+        spec = self._standalone_spec(key)
+        action = sa.decide_drag_out(spec, already_out=key in self._popped_tabs)
+        if action == sa.SNAP_BACK:
+            return
+        if action == sa.ALREADY_OUT:
+            return
+        if action == sa.OFFER_INSTALL:
+            self._offer_standalone_install(spec)
+            return
+        self._launch_standalone(spec)
+
+    def _offer_standalone_install(self, spec) -> str:
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+
+        from waerhouse.ui.tab_popout import StandaloneInstallDialog
+
+        dialog = StandaloneInstallDialog(spec, self)
+        dialog.exec()
+        choice = dialog.choice
+        dialog.deleteLater()
+        if choice == "download":
+            url = spec.download_url()
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+        elif choice == "install" and spec.installer == "eche":
+            self._install_eche_from_popout()
+        return choice
+
+    def _install_eche_from_popout(self) -> None:
+        """Reuse the Eche tab's own installer flow."""
+        panel = getattr(self, "eche_panel", None)
+        install = getattr(panel, "_eche_install", None)
+        self.main_tabs.setCurrentWidget(self.eche_page)
+        if callable(install):
+            install()
+            return
+        client = getattr(self, "client", None)
+        run = getattr(self, "_run", None)
+        if callable(getattr(client, "eche_install", None)) and callable(run):
+            run(client.eche_install, lambda _row: None)
+
+    def _launch_standalone(self, spec) -> bool:
+        from waerhouse import standalone as sa
+
+        proc = None
+        try:
+            if spec.builtin == "eche":
+                proc = self._open_eche_window()
+            else:
+                existing = self._standalone_procs.get(spec.key)
+                if existing is None or existing.poll() is not None:
+                    proc = sa.launch_standalone(spec)
+                    self._standalone_procs[spec.key] = proc
+                else:
+                    proc = existing
+        except Exception as exc:
+            self.statusBar().showMessage(f"Could not open {spec.label}: {exc}", 6000)
+            return False
+        self._show_standalone_placeholder(spec, proc)
+        return True
+
+    def _eche_home(self):
+        from waerhouse.paths import data_dir
+
+        return data_dir()
+
+    def _open_eche_window(self):
+        """Open Eche's own window from the managed install.
+
+        If the Waerhouse-hosted Eche is running, stop it first (remembering that), then hold
+        Eche's data-folder lock while the window is open so the hosted Eche cannot start too.
+        """
+        from waerhouse.eche import gui_app
+
+        home = self._eche_home()
+        gui_app.ensure_gui(home)
+        client = getattr(self, "client", None)
+        status = {}
+        try:
+            status = dict(client.eche_status() or {}) if callable(getattr(client, "eche_status", None)) else {}
+        except Exception:
+            status = {}
+        was_running = bool(status.get("running"))
+        if was_running:
+            stop = getattr(client, "eche_stop", None)
+            if not callable(stop):
+                raise RuntimeError("Eche is running here and cannot be stopped from here.")
+            stop()
+        lock = gui_app.WindowLock(home)
+        if not lock.acquire():
+            if was_running and callable(getattr(client, "eche_start", None)):
+                try:
+                    client.eche_start()
+                except Exception:
+                    pass
+            raise RuntimeError("Eche's data folder is in use. Close the other Eche first.")
+        try:
+            proc = gui_app.launch_gui(home)
+        except Exception:
+            lock.release()
+            if was_running and callable(getattr(client, "eche_start", None)):
+                try:
+                    client.eche_start()
+                except Exception:
+                    pass
+            raise
+        self._eche_window = {"proc": proc, "lock": lock, "resume": was_running}
+        try:
+            gui_app.write_state(home, pid=int(getattr(proc, "pid", 0) or 0), resume_hosted=was_running)
+        except Exception:
+            pass
+        return proc
+
+    def _finish_eche_window(self) -> None:
+        """The window closed: release the lock and restart the hosted Eche if it ran before."""
+        state = getattr(self, "_eche_window", None)
+        if not state:
+            return
+        self._eche_window = None
+        try:
+            state["lock"].release()
+        except Exception:
+            pass
+        try:
+            from waerhouse.eche import gui_app
+
+            gui_app.clear_state(self._eche_home())
+        except Exception:
+            pass
+        if state.get("resume"):
+            client = getattr(self, "client", None)
+            start = getattr(client, "eche_start", None)
+            if callable(start):
+                run = getattr(self, "_run", None)
+                try:
+                    if callable(run):
+                        run(start, lambda _row: None)
+                    else:
+                        start()
+                except Exception:
+                    pass
+
+    def _show_standalone_placeholder(self, spec, proc) -> None:
+        from waerhouse.ui.tab_popout import StandaloneRunningPage
+
+        key = spec.key
+        page = self._tab_pages_by_key.get(key)
+        if page is None or key in self._popped_tabs:
+            return
+        index = self.main_tabs.indexOf(page)
+        if index < 0:
+            return
+        text = self.main_tabs.tabText(index)
+        if spec.builtin == "eche":
+            detail = ("Eche's own window is open. While it is open, Eche cannot also be started from this tab, "
+                      "so the bot never runs twice. The Eche tab comes back here when the window closes, or press Bring back.")
+        else:
+            detail = f"The {spec.label} tab comes back here when {spec.label} closes, or press Bring back."
+        placeholder = StandaloneRunningPage(spec.label, detail, self)
+        placeholder.bring_back.connect(lambda k=key: self._bring_back_tab(k))
+        was_current = self.main_tabs.currentWidget() is page
+        self.main_tabs.removeTab(index)
+        self.main_tabs.insertTab(index, placeholder, text)
+        self.nav_rail.tab_keys[placeholder] = key
+        self._popped_tabs[key] = (page, placeholder, proc)
+        if was_current:
+            self.main_tabs.setCurrentWidget(placeholder)
+        self.nav_rail.rebuild()
+        if not self._popout_timer.isActive():
+            self._popout_timer.start()
+
+    def _bring_back_tab(self, key: str) -> None:
+        entry = self._popped_tabs.pop(key, None)
+        if entry is None:
+            return
+        page, placeholder, proc = entry
+        if key == "eche" and not self._standalone_still_running(key, proc):
+            self._finish_eche_window()
+        index = self.main_tabs.indexOf(placeholder)
+        if index >= 0:
+            text = self.main_tabs.tabText(index)
+            was_current = self.main_tabs.currentWidget() is placeholder
+            self.main_tabs.removeTab(index)
+            self.main_tabs.insertTab(index, page, text)
+            if was_current:
+                self.main_tabs.setCurrentWidget(page)
+        self.nav_rail.tab_keys.pop(placeholder, None)
+        placeholder.deleteLater()
+        self.nav_rail.rebuild()
+        if not self._popped_tabs and not getattr(self, "_eche_window", None):
+            self._popout_timer.stop()
+
+    def _standalone_still_running(self, key: str, proc) -> bool:
+        if proc is None:
+            return False
+        if proc is None:
+            return False
+        try:
+            return proc.poll() is None
+        except Exception:
+            return False
+
+    def _check_popped_tabs(self) -> None:
+        for key, (_page, _placeholder, proc) in list(self._popped_tabs.items()):
+            if not self._standalone_still_running(key, proc):
+                if key == "eche":
+                    self._finish_eche_window()
+                self._bring_back_tab(key)
+        # Bring back was pressed while Eche's window stayed open: finish once it really closes.
+        state = getattr(self, "_eche_window", None)
+        if state and "eche" not in self._popped_tabs:
+            try:
+                closed = state["proc"].poll() is not None
+            except Exception:
+                closed = True
+            if closed:
+                self._finish_eche_window()
+                self._popout_timer.stop()
+
     def _tab_key(self) -> str:
         from waerhouse.main_agent.tab_guides import TABS
 
         current = self.main_tabs.currentWidget()
         for key, attr in (("chat", "chat_page"), ("agents", "agents_page"), ("eche", "eche_page"),
                           ("models", "models_page"), ("lab", "lab_page"), ("settings", "settings_page"),
-                          ("resources", "resources_page"), ("trading", "trading_page")):
+                          ("resources", "resources_page"), ("media", "media_page")):
             if current is not None and current is getattr(self, attr, None):
                 return key
+        for ext_id, ext_page in getattr(self, "extension_pages", {}).items():
+            if current is not None and current is ext_page:
+                return ext_id
         index = self.main_tabs.currentIndex()
         if 0 <= index < len(TABS):
             return TABS[index]
@@ -3323,6 +3641,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._poll_status)
         self.refresh()
         self._offer_bootstrap()
+        if getattr(self, "_persist_ui", False) or getattr(self, "app_host", None) is not None:
+            self.start_update_checks()
 
     def _offer_bootstrap(self) -> None:
         """After onboarding, offer Hero a GGUF when the runtime has no model yet."""
@@ -3737,6 +4057,61 @@ class MainWindow(QMainWindow):
             from waerhouse.ui.tray import set_eche_action
 
             set_eche_action(action, eche_on)
+
+    def start_update_checks(self) -> None:
+        if not hasattr(self, "update_banner"):
+            return
+        if not self._update_timer.isActive():
+            self._update_timer.start()
+        self._poll_app_update()
+
+    def _poll_app_update(self) -> None:
+        def work():
+            return self.client.app_update()
+
+        def done(state):
+            if hasattr(self, "update_banner"):
+                self.update_banner.apply_state(state if isinstance(state, dict) else {})
+
+        self._run(work, done)
+
+    def _start_app_update(self) -> None:
+        state = self.update_banner.current_state() if hasattr(self, "update_banner") else {}
+        if state.get("busy"):
+            self.update_banner.apply_state({
+                **state,
+                "show": True,
+                "message": "A job is running. Wait until it finishes, then update.",
+            })
+            return
+
+        def work():
+            return self.client.start_app_update()
+
+        def done(job):
+            self._poll_app_update()
+
+        def fail(exc):
+            message = str(exc)
+            if hasattr(self, "update_banner"):
+                current = self.update_banner.current_state()
+                current["show"] = True
+                current["message"] = message.split(": ", 1)[-1] if message else "The update failed."
+                self.update_banner.apply_state(current)
+
+        self._run(work, done, failed=fail)
+
+    def _rollback_app_update(self) -> None:
+        def work():
+            return self.client.rollback_app_update()
+
+        self._run(work, lambda _result: self._poll_app_update())
+
+    def _dismiss_app_update(self) -> None:
+        def work():
+            return self.client.dismiss_app_update()
+
+        self._run(work, lambda state: self.update_banner.apply_state(state if isinstance(state, dict) else {}))
 
     def restore_dock(self) -> None:
         if not self._persist_ui:

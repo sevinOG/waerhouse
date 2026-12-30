@@ -72,6 +72,18 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
     me() {
       return request("GET", "/api/v1/me");
     },
+    appUpdate() {
+      return request("GET", "/api/v1/update");
+    },
+    startAppUpdate() {
+      return request("POST", "/api/v1/update", { confirm: true });
+    },
+    rollbackAppUpdate() {
+      return request("POST", "/api/v1/update/rollback", { confirm: true });
+    },
+    dismissAppUpdate() {
+      return request("POST", "/api/v1/update/dismiss", {});
+    },
     echeStatus() {
       return request("GET", "/api/v1/eche/status");
     },
@@ -123,14 +135,14 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
       if (slot) body.slot = slot;
       return request("POST", "/api/v1/eche/reasoning", body);
     },
-    aiPicker() {
-      return request("GET", "/api/v1/trading/ai-picker");
+    request(method, path, body) {
+      return request(method, path, body);
     },
-    aiPickerModels(provider) {
-      return request("GET", `/api/v1/trading/ai-picker/models?provider=${encodeURIComponent(provider || "grokbot")}`);
+    extensions() {
+      return request("GET", "/api/v1/extensions");
     },
-    aiPickerSave(body) {
-      return request("POST", "/api/v1/trading/ai-picker", body);
+    extensionHealth(id) {
+      return request("GET", `/api/v1/extensions/${encodeURIComponent(id)}/health`);
     },
     resources() {
       return request("GET", "/api/v1/resources");
@@ -138,15 +150,31 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
     queue() {
       return request("GET", "/api/v1/queue");
     },
-    tradingStatus() {
-      return request("GET", "/api/v1/trading/status");
+    mediaLibItems(kind = "all") {
+      return request("GET", `/api/v1/media-lib/items?kind=${encodeURIComponent(kind)}`);
     },
-    tradingEvents({ since, generation, limit = 200 } = {}) {
-      const query = new URLSearchParams();
-      query.set("limit", String(limit));
-      if (since !== undefined && since !== null) query.set("since", String(since));
-      if (generation !== undefined && generation !== null) query.set("generation", String(generation));
-      return request("GET", `/api/v1/trading/events?${query}`);
+    mediaLibUpload(file) {
+      const form = new FormData();
+      form.append("file", file, file.name || "upload.mp4");
+      return request("POST", "/api/v1/media-lib/upload", form);
+    },
+    mediaLibDelete(itemId) {
+      return request("DELETE", `/api/v1/media-lib/items/${encodeURIComponent(itemId)}`);
+    },
+    mediaLibJobs() {
+      return request("GET", "/api/v1/media-lib/jobs");
+    },
+    mediaLibCancelJob(jobId) {
+      return request("POST", `/api/v1/media-lib/jobs/${encodeURIComponent(jobId)}/cancel`);
+    },
+    mediaLibEdls() {
+      return request("GET", "/api/v1/media-lib/edls");
+    },
+    mediaLibApproveEdl(edlId, body = {}) {
+      return request("POST", `/api/v1/media-lib/edls/${encodeURIComponent(edlId)}/approve`, body);
+    },
+    mediaLibRejectEdl(edlId) {
+      return request("POST", `/api/v1/media-lib/edls/${encodeURIComponent(edlId)}/reject`);
     },
     agents() {
       return request("GET", "/api/v1/agents");

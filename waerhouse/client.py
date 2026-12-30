@@ -327,6 +327,18 @@ class HostClient:
             body["key"] = typed
         return self.request("POST", "/api/v1/eche/models", body)
 
+    def app_update(self) -> dict:
+        return self.request("GET", "/api/v1/update")
+
+    def start_app_update(self) -> dict:
+        return self.request("POST", "/api/v1/update", {"confirm": True})
+
+    def rollback_app_update(self) -> dict:
+        return self.request("POST", "/api/v1/update/rollback", {"confirm": True})
+
+    def dismiss_app_update(self) -> dict:
+        return self.request("POST", "/api/v1/update/dismiss", {})
+
     def get_settings(self) -> dict:
         return self.request("GET", "/api/v1/settings")
 

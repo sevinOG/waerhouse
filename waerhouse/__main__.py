@@ -118,6 +118,13 @@ def main(argv: list[str] | None = None) -> int:
         host.ensure_main_agent()
         window.app_host = host
         window._persist_ui = True
+        try:
+            from waerhouse.update.service import boot_health
+
+            boot_health()
+        except Exception:
+            pass
+        window.start_update_checks()
         from waerhouse.ui.tray import install_window_tray
 
         install_window_tray(window)
@@ -133,13 +140,10 @@ def main(argv: list[str] | None = None) -> int:
         attach_show(ping.show.emit)
         window._show_ping = ping  # keep the QObject alive for the life of the window
         window.restore_dock()
-        try:  # AI picker timer: only runs when trading is enabled (excluded in public builds).
-            from waerhouse.features import trading_enabled
+        try:  # Register any agent tools provided by installed Waerhouse extensions.
+            from waerhouse import extensions
 
-            if trading_enabled(host.store.settings()):
-                from waerhouse.trading import picker_agent
-
-                window.ai_picker = picker_agent.start(host.store)
+            extensions.register_tools()
         except Exception:
             pass
         if host.store.settings().get("eche_autostart"):

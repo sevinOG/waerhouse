@@ -817,6 +817,13 @@ def allowed_tool_names(agent, media: bool = True, silent: bool = False, audio: l
         from waerhouse.eche.discord_tools import DISCORD_TOOLS
 
         names.extend(DISCORD_TOOLS)
+    if getattr(agent, "tool_video_edit", False):
+        from waerhouse.features import media_editor_enabled
+
+        if media_editor_enabled():
+            from waerhouse.media.tools import MEDIA_EDITOR_TOOLS
+
+            names.extend(MEDIA_EDITOR_TOOLS)
     if silent:
         names.append("done")
     return names
@@ -3671,6 +3678,7 @@ class RoomEngine:
             "room_id": str(room.get("id") or ""),
             "room_name": str(room.get("name") or ""),
             "allow_media": bool(agent.tool_media and media_ok),
+            "allow_video_edit": bool(getattr(agent, "tool_video_edit", False)),
             "workspace": str(_room_workspace(self.store, room)),
             "sandbox_locked": room.get("sandbox_locked") is not False,
             "confirm": self.confirm,

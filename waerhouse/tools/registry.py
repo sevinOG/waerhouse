@@ -106,6 +106,14 @@ def display_name(name: str) -> str:
         "phone_screenshot": "phone screenshot",
         "discord_channels": "discord",
         "discord_post": "discord",
+        "media_list": "media library",
+        "media_probe": "probe media",
+        "video_edit": "video edit",
+        "video_auto_edit": "auto edit",
+        "media_job_status": "media job",
+        "video_contact_sheet": "contact sheet",
+        "video_plan_edit": "plan edit",
+        "video_qa_check": "video qa",
     }.get(name, name)
     clean = "".join(ch for ch in shown if ch.isalnum() or ch in "_-")[:32]
     return clean or "tool"
