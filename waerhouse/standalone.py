@@ -226,9 +226,8 @@ def eche_managed_installed() -> bool:
 def eche_spec() -> StandaloneSpec:
     """The Eche tab.
 
-    Waerhouse's managed Eche install leaves out Eche's own GUI folder, and the old standalone
-    Eche folder is off limits to Waerhouse, so popping the Eche tab out starts the managed Eche
-    backend through the host (hidden), the same way the Eche tab's own Start does.
+    Popping the Eche tab out opens Eche's own window from Waerhouse's managed install
+    (see waerhouse.eche.gui_app). The old standalone folder %LOCALAPPDATA%\\Eche is never used.
     """
     return StandaloneSpec(
         key="eche",

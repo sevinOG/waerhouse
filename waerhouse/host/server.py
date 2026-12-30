@@ -1258,6 +1258,15 @@ class Host:
         self.store.upsert_agent(agent)
 
     def start_eche(self) -> dict:
+        try:
+            from waerhouse.eche.gui_app import window_open
+
+            if window_open(self.store.home):
+                raise RuntimeError("Eche's window is open. Close it before starting Eche here.")
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
         record("eche_start", required=True, outcome="start")
         uid = str(self.store.settings().get("eche_owner_uid") or "")
         if uid:

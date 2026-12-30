@@ -1280,17 +1280,7 @@ class MainWindow(QMainWindow):
         proc = None
         try:
             if spec.builtin == "eche":
-                client = getattr(self, "client", None)
-                status = {}
-                try:
-                    status = dict(client.eche_status() or {}) if callable(getattr(client, "eche_status", None)) else {}
-                except Exception:
-                    status = {}
-                if not status.get("running"):
-                    start = getattr(client, "eche_start", None)
-                    if not callable(start):
-                        raise RuntimeError("Eche cannot be started from here.")
-                    start()
+                proc = self._open_eche_window()
             else:
                 existing = self._standalone_procs.get(spec.key)
                 if existing is None or existing.poll() is not None:
@@ -1304,6 +1294,87 @@ class MainWindow(QMainWindow):
         self._show_standalone_placeholder(spec, proc)
         return True
 
+    def _eche_home(self):
+        from waerhouse.paths import data_dir
+
+        return data_dir()
+
+    def _open_eche_window(self):
+        """Open Eche's own window from the managed install.
+
+        If the Waerhouse-hosted Eche is running, stop it first (remembering that), then hold
+        Eche's data-folder lock while the window is open so the hosted Eche cannot start too.
+        """
+        from waerhouse.eche import gui_app
+
+        home = self._eche_home()
+        gui_app.ensure_gui(home)
+        client = getattr(self, "client", None)
+        status = {}
+        try:
+            status = dict(client.eche_status() or {}) if callable(getattr(client, "eche_status", None)) else {}
+        except Exception:
+            status = {}
+        was_running = bool(status.get("running"))
+        if was_running:
+            stop = getattr(client, "eche_stop", None)
+            if not callable(stop):
+                raise RuntimeError("Eche is running here and cannot be stopped from here.")
+            stop()
+        lock = gui_app.WindowLock(home)
+        if not lock.acquire():
+            if was_running and callable(getattr(client, "eche_start", None)):
+                try:
+                    client.eche_start()
+                except Exception:
+                    pass
+            raise RuntimeError("Eche's data folder is in use. Close the other Eche first.")
+        try:
+            proc = gui_app.launch_gui(home)
+        except Exception:
+            lock.release()
+            if was_running and callable(getattr(client, "eche_start", None)):
+                try:
+                    client.eche_start()
+                except Exception:
+                    pass
+            raise
+        self._eche_window = {"proc": proc, "lock": lock, "resume": was_running}
+        try:
+            gui_app.write_state(home, pid=int(getattr(proc, "pid", 0) or 0), resume_hosted=was_running)
+        except Exception:
+            pass
+        return proc
+
+    def _finish_eche_window(self) -> None:
+        """The window closed: release the lock and restart the hosted Eche if it ran before."""
+        state = getattr(self, "_eche_window", None)
+        if not state:
+            return
+        self._eche_window = None
+        try:
+            state["lock"].release()
+        except Exception:
+            pass
+        try:
+            from waerhouse.eche import gui_app
+
+            gui_app.clear_state(self._eche_home())
+        except Exception:
+            pass
+        if state.get("resume"):
+            client = getattr(self, "client", None)
+            start = getattr(client, "eche_start", None)
+            if callable(start):
+                run = getattr(self, "_run", None)
+                try:
+                    if callable(run):
+                        run(start, lambda _row: None)
+                    else:
+                        start()
+                except Exception:
+                    pass
+
     def _show_standalone_placeholder(self, spec, proc) -> None:
         from waerhouse.ui.tab_popout import StandaloneRunningPage
 
@@ -1316,7 +1387,8 @@ class MainWindow(QMainWindow):
             return
         text = self.main_tabs.tabText(index)
         if spec.builtin == "eche":
-            detail = "Eche is running on its own in the background. The Eche tab comes back here when Eche stops, or press Bring back."
+            detail = ("Eche's own window is open. While it is open, Eche cannot also be started from this tab, "
+                      "so the bot never runs twice. The Eche tab comes back here when the window closes, or press Bring back.")
         else:
             detail = f"The {spec.label} tab comes back here when {spec.label} closes, or press Bring back."
         placeholder = StandaloneRunningPage(spec.label, detail, self)
@@ -1336,7 +1408,9 @@ class MainWindow(QMainWindow):
         entry = self._popped_tabs.pop(key, None)
         if entry is None:
             return
-        page, placeholder, _proc = entry
+        page, placeholder, proc = entry
+        if key == "eche" and not self._standalone_still_running(key, proc):
+            self._finish_eche_window()
         index = self.main_tabs.indexOf(placeholder)
         if index >= 0:
             text = self.main_tabs.tabText(index)
@@ -1348,17 +1422,12 @@ class MainWindow(QMainWindow):
         self.nav_rail.tab_keys.pop(placeholder, None)
         placeholder.deleteLater()
         self.nav_rail.rebuild()
-        if not self._popped_tabs:
+        if not self._popped_tabs and not getattr(self, "_eche_window", None):
             self._popout_timer.stop()
 
     def _standalone_still_running(self, key: str, proc) -> bool:
-        if key == "eche":
-            client = getattr(self, "client", None)
-            try:
-                status = dict(client.eche_status() or {}) if callable(getattr(client, "eche_status", None)) else {}
-            except Exception:
-                return True
-            return bool(status.get("running", True))
+        if proc is None:
+            return False
         if proc is None:
             return False
         try:
@@ -1369,7 +1438,19 @@ class MainWindow(QMainWindow):
     def _check_popped_tabs(self) -> None:
         for key, (_page, _placeholder, proc) in list(self._popped_tabs.items()):
             if not self._standalone_still_running(key, proc):
+                if key == "eche":
+                    self._finish_eche_window()
                 self._bring_back_tab(key)
+        # Bring back was pressed while Eche's window stayed open: finish once it really closes.
+        state = getattr(self, "_eche_window", None)
+        if state and "eche" not in self._popped_tabs:
+            try:
+                closed = state["proc"].poll() is not None
+            except Exception:
+                closed = True
+            if closed:
+                self._finish_eche_window()
+                self._popout_timer.stop()
 
     def _tab_key(self) -> str:
         from waerhouse.main_agent.tab_guides import TABS

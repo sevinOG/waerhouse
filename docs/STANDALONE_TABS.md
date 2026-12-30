@@ -62,7 +62,49 @@ extension's own folder, the installed `trade` package, or `~/Trade`.
 
 ## Eche
 
-Waerhouse's managed Eche install (`<WAERHOUSE_HOME>/eche`) leaves out Eche's own GUI folder,
-and the old standalone Eche folder is off limits to Waerhouse. So dragging the Eche tab out
-starts the managed Eche through the host, the same hidden start the Eche tab uses, and the
-Eche tab shows the placeholder until Eche stops or **Bring back** is pressed.
+Dragging the Eche tab out opens **Eche's own window** from Waerhouse's managed install
+(`<WAERHOUSE_HOME>/eche`). The old standalone folder `%LOCALAPPDATA%\Eche` is never read or written.
+
+### Where the GUI comes from
+
+The managed installer used to skip Eche's `gui/` folder. It now unpacks `gui/` from the same
+commit archive, **after** the pinned backend files have been checked against `pin.json`, into
+`backend-<sha>/gui`. The pin and its file list are unchanged, and a failure to unpack the GUI
+never fails the install. An install made before this change gets `gui/` added the first time
+the window is opened: Waerhouse downloads the archive for the commit in `current.txt`, checks
+that it is that commit, and unpacks `gui/`. `.bat` files are skipped.
+
+### How it starts
+
+`<managed venv>/Scripts/pythonw.exe <backend>/eche_app.py`, with `hidden_kwargs()`
+(CREATE_NO_WINDOW). `eche_app.py` opens the GUI unless `--bot` is given. The environment sets
+`ECHE_USER_ROOT=<WAERHOUSE_HOME>/eche/data`, `ECHE_POINTER_FILE=<WAERHOUSE_HOME>/eche/data_root.txt`
+and `ECHE_RUNNING=GUI`, and drops inherited `ECHE_*` and token/key/secret variables. Eche's GUI
+resolves its data folder from `ECHE_USER_ROOT` first, and passes that folder on to the bot it
+starts, so the window uses the same data, settings and secrets as the Eche tab.
+
+### One bot at a time
+
+Eche's GUI does not know about Waerhouse's data-folder lock (`.waerhouse.lock`), and its Run
+button starts its own bot process (`core.eche`). Without care, the Waerhouse-hosted Eche and a
+bot started from the window could both log in with the same token. The design:
+
+1. If the hosted Eche is running when the tab is dragged out, Waerhouse stops it first and
+   remembers that it was running.
+2. Waerhouse then takes the data-folder lock itself and keeps holding it while the window is
+   open. The hosted Eche takes that same lock when it starts, so it cannot start meanwhile.
+3. Waerhouse records the window's pid in `<WAERHOUSE_HOME>/eche/gui_window.json`. The host's
+   `start_eche` refuses while that pid is alive, which also covers a Waerhouse restart while the
+   window is still open (the lock is released when Waerhouse exits, the pid record is not).
+4. When the window closes, Waerhouse releases the lock, clears the record, and starts the hosted
+   Eche again only if it was running before. Closing the window also stops any bot the window
+   itself started (Eche's `closeEvent` stops its bot).
+5. **Bring back** puts the tab back but leaves the window open, so the lock stays held until the
+   window closes.
+
+The GUI does not attach to the hosted bot: it talks to its bot only through the stdin/stdout
+pipes of the process it starts itself, so replacing (stop, then hand over) is the clean option.
+
+Not changed: Eche itself (VERSION stays 2.2.0). Known limitation: the window's Settings →
+Updates can update Eche's program files. Updates of the managed install should be done from
+Waerhouse.

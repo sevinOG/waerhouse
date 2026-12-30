@@ -256,57 +256,149 @@ def test_dragging_eche_out_when_not_installed_offers_install(qtbot, monkeypatch)
     assert window._popped_tabs == {}
 
 
-def test_dragging_eche_out_when_installed_starts_it_and_shows_placeholder(qtbot, monkeypatch):
-    window = _window(qtbot)
-    started = []
+class _FakeProc:
+    pid = 4242
 
-    class Client(_QuietClient):
-        running = False
+    def __init__(self):
+        self.code = None
 
-        def eche_status(self):
-            return {"running": self.running, "installed": True}
+    def poll(self):
+        return self.code
 
-        def eche_start(self):
-            started.append(True)
-            self.running = True
-            return {}
 
-    client = Client()
-    window.client = client
+def _fake_eche_gui(monkeypatch, calls, lock_ok=True):
+    from waerhouse.eche import gui_app
+
+    class Lock:
+        def __init__(self, home):
+            self.released = False
+
+        def acquire(self):
+            calls.append("lock")
+            return lock_ok
+
+        def release(self):
+            self.released = True
+            calls.append("unlock")
+
+    proc = _FakeProc()
+    monkeypatch.setattr(gui_app, "ensure_gui", lambda home, **k: calls.append("ensure_gui"))
+    monkeypatch.setattr(gui_app, "launch_gui", lambda home, **k: calls.append("launch_gui") or proc)
+    monkeypatch.setattr(gui_app, "WindowLock", Lock)
+    monkeypatch.setattr(gui_app, "write_state", lambda home, **k: calls.append(("state", k.get("resume_hosted"))))
+    monkeypatch.setattr(gui_app, "clear_state", lambda home: calls.append("clear_state"))
+    return proc
+
+
+class _EcheClient:
+    def __init__(self, running):
+        self.running = running
+        self.calls = []
+
+    def list_agents(self):
+        return []
+
+    def list_rooms(self):
+        return []
+
+    def get_profile(self):
+        return {"onboarded": True, "is_adult": True, "name": "Ada"}
+
+    def get_settings(self):
+        return {}
+
+    def eche_status(self):
+        return {"running": self.running, "installed": True}
+
+    def eche_stop(self):
+        self.calls.append("stop")
+        self.running = False
+        return {}
+
+    def eche_start(self):
+        self.calls.append("start")
+        self.running = True
+        return {}
+
+
+def _eche_window_setup(qtbot, monkeypatch, running):
+    from waerhouse.ui.main_window import MainWindow
+
+    client = _EcheClient(running)
+    window = MainWindow(client)
+    qtbot.addWidget(window)
+    window.resize(1100, 720)
+    window.show()
+    calls = []
+    proc = _fake_eche_gui(monkeypatch, calls)
     monkeypatch.setattr(sa, "eche_managed_installed", lambda: True)
+    return window, client, calls, proc
+
+
+def test_dragging_eche_out_opens_eches_window_and_shows_placeholder(qtbot, monkeypatch):
+    window, client, calls, proc = _eche_window_setup(qtbot, monkeypatch, running=False)
     eche = _button(window, "eche")
     outside = window.mapToGlobal(QPoint(window.width() + 200, 100))
     _drag(qtbot, eche, outside)
     qtbot.wait(20)
-    assert started == [True]
+    assert "launch_gui" in calls and "lock" in calls
+    assert client.calls == []  # hosted Eche was not running, nothing to stop
     assert "eche" in window._popped_tabs
     placeholder = window._popped_tabs["eche"][1]
     assert window.main_tabs.indexOf(placeholder) >= 0
     assert window.main_tabs.indexOf(window.eche_page) < 0
-    # Eche stops: the tab comes back
-    client.running = False
+    proc.code = 0  # the window closes: the tab comes back and the lock is released
     window._check_popped_tabs()
     assert "eche" not in window._popped_tabs
     assert window.main_tabs.indexOf(window.eche_page) >= 0
+    assert "unlock" in calls
+    assert "start" not in client.calls
 
 
-def test_bring_back_restores_the_tab(qtbot, monkeypatch):
-    window = _window(qtbot)
+def test_eche_window_replaces_running_hosted_eche_and_restores_it_after(qtbot, monkeypatch):
+    window, client, calls, proc = _eche_window_setup(qtbot, monkeypatch, running=True)
+    assert window._launch_standalone(sa.eche_spec())
+    assert client.calls == ["stop"]
+    assert calls.index("stop" if "stop" in calls else "lock") < calls.index("launch_gui")
+    assert ("state", True) in calls
+    proc.code = 0
+    window._check_popped_tabs()
+    assert client.calls == ["stop", "start"]
+    assert "unlock" in calls
 
-    class Client(_QuietClient):
-        def eche_status(self):
-            return {"running": True}
 
-        def eche_start(self):
-            return {}
-
-    window.client = Client()
-    spec = sa.eche_spec()
-    assert window._launch_standalone(spec)
+def test_bring_back_while_eche_window_open_keeps_lock_until_it_closes(qtbot, monkeypatch):
+    window, client, calls, proc = _eche_window_setup(qtbot, monkeypatch, running=True)
+    assert window._launch_standalone(sa.eche_spec())
     placeholder = window._popped_tabs["eche"][1]
     placeholder.bring_back_btn.click()
     assert "eche" not in window._popped_tabs
     assert window.main_tabs.indexOf(window.eche_page) >= 0
+    assert "unlock" not in calls and "start" not in client.calls
+    proc.code = 0
+    window._check_popped_tabs()
+    assert "unlock" in calls
+    qtbot.waitUntil(lambda: client.calls == ["stop", "start"], timeout=3000)
+
+
+def test_eche_window_not_opened_when_data_lock_is_held(qtbot, monkeypatch):
+    window, client, calls, proc = _eche_window_setup(qtbot, monkeypatch, running=False)
+    from waerhouse.eche import gui_app
+
+    class Busy:
+        def __init__(self, home):
+            pass
+
+        def acquire(self):
+            return False
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(gui_app, "WindowLock", Busy)
+    assert not window._launch_standalone(sa.eche_spec())
+    assert "launch_gui" not in calls
+    assert "eche" not in window._popped_tabs
 
 
 def test_install_dialog_for_private_trade_offers_the_download_page(qtbot, tmp_path):
