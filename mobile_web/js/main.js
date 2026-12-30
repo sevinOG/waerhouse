@@ -39,11 +39,18 @@ loadSession();
 const app = document.getElementById("app");
 const banner = el("div", { class: "banner", role: "status" });
 banner.setAttribute("aria-live", "polite");
+const updateBanner = el("div", { class: "update-banner", id: "update-banner", role: "status" });
+updateBanner.hidden = true;
+const updateBannerText = el("span", { class: "update-banner-text" });
+const updateBannerGo = el("button", { type: "button", class: "update-banner-go", text: "Update" });
+const updateBannerRollback = el("button", { type: "button", class: "update-banner-rollback", text: "Roll back" });
+const updateBannerDismiss = el("button", { type: "button", class: "update-banner-dismiss", text: "Dismiss" });
+updateBanner.append(updateBannerText, updateBannerRollback, updateBannerGo, updateBannerDismiss);
 const viewRoot = el("div", { class: "view" });
 const statusStrip = mountStatusStrip({ api: { resources: () => api.resources(), queue: () => api.queue() }, isSignedIn: () => Boolean(state.token) });
 const tabs = buildTabs();
 const toastNode = el("div", { id: "toast", role: "status" });
-app.append(banner, statusStrip.node, viewRoot, tabs, toastNode);
+app.append(banner, updateBanner, statusStrip.node, viewRoot, tabs, toastNode);
 
 let view = null;
 let viewKey = "";
@@ -61,26 +68,65 @@ const api = createApi({
 
 function buildTabs() {
   const nav = el("nav", { class: "tabs", "aria-label": "Primary" });
-  // 5-slot bottom bar: Chats | Resources | Eche | Trading | More (Agents + Settings live under More).
-  // Trading only exists when the server enables it; without it the bar has 4 slots.
+  // Bottom bar: Chats | Resources | Eche | [installed extensions...] | More.
   for (const [href, name, label] of [
     ["#/chats", "chats", "Chats"],
     ["#/resources", "resources", "Resources"],
     ["#/eche", "eche", "Eche"],
-    ["#/trading", "trading", "Trading"],
     ["#/more", "more", "More"],
   ]) {
     const link = el("a", { href });
-    if (name === "trading") {
-      link.dataset.feature = "trading";
-      link.hidden = !state.features.trading;
+    if (name === "more") {
+      link.dataset.role = "more";
+      link.append(el("span", { class: "tab-more-glyph", "aria-hidden": "true", text: "\u22ef" }));
+    } else {
+      link.innerHTML = icon(name);
     }
-    if (name === "more") link.append(el("span", { class: "tab-more-glyph", "aria-hidden": "true", text: "\u22ef" }));
-    else link.innerHTML = icon(name);
+  if (head === "media" && state.features.media_editor) return { name: "media", key: "media" };
     link.append(el("span", { text: label }));
     nav.append(link);
   }
   return nav;
+}
+
+function syncExtensionTabs(exts) {
+  state.extensions = Array.isArray(exts) ? exts.filter((e) => e && e.id && e.has_mobile !== false) : [];
+  for (const old of tabs.querySelectorAll("a[data-extension]")) old.remove();
+  const moreLink = tabs.querySelector('a[data-role="more"]');
+  for (const ext of state.extensions) {
+    const link = el("a", { href: `#/ext/${encodeURIComponent(ext.id)}` });
+    link.dataset.extension = ext.id;
+    const svg = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ext.icon_svg || ""}</svg>`;
+    link.innerHTML = svg;
+    link.append(el("span", { text: ext.label || ext.id }));
+    if (moreLink) tabs.insertBefore(link, moreLink);
+    else tabs.append(link);
+  }
+}
+
+function ensureExtensionCss(ext) {
+  if (!ext || !ext.css_url) return;
+  const sel = `link[data-ext-css="${ext.id}"]`;
+  if (document.head.querySelector(sel)) return;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = ext.css_url;
+  link.dataset.extCss = ext.id;
+  document.head.appendChild(link);
+}
+
+function mountExtensionOffline(parent, ext, onRetry) {
+  const screen = el("section", { class: "screen ext-offline" });
+  const card = el("div", { class: "ext-offline-card" }, [
+    el("div", { class: "ext-offline-title", text: `${ext.label || ext.id} is offline` }),
+    el("div", { class: "ext-offline-msg", text: `Could not reach the standalone ${ext.label || ext.id} service. Start it and tap Retry.` }),
+  ]);
+  const btn = el("button", { type: "button", class: "btn primary ext-offline-btn", text: "Retry" });
+  btn.addEventListener("click", () => onRetry());
+  card.append(btn);
+  screen.append(card);
+  parent.append(screen);
+  return { destroy() { screen.remove(); } };
 }
 
 function parseRoute() {
@@ -103,14 +149,14 @@ function parseRoute() {
   }
   if (head === "agents") return { name: "agents", key: "agents" };
   if (head === "settings") return { name: "settings", key: "settings" };
-  if (head === "trading" && state.features.trading) return { name: "trading", key: "trading" };
+  const current = underMore ? "#/more" : route.name === "ext" ? `#/ext/${encodeURIComponent(route.id)}` : route.name === "media" ? "#/media" : route.name === "eche" ? "#/eche" : route.name === "resources" ? "#/resources" : "#/chats";
   if (head === "eche") return { name: "eche", key: "eche" };
   if (head === "resources") return { name: "resources", key: "resources" };
   if (head === "more") return { name: "more", key: "more" };
   return { name: "chats", key: "chats" };
 }
 
-function updateBanner() {
+function paintConnectionBanner() {
   const labels = {
     connecting: "Connecting…",
     reconnecting: "Reconnecting…",
@@ -127,15 +173,84 @@ function updateBanner() {
   banner.textContent = labels[state.connection] || "";
 }
 
+let updatePoll = 0;
+let updateState = null;
+
+function paintUpdateBanner(data) {
+  updateState = data && typeof data === "object" ? data : null;
+  const job = (updateState && updateState.job) || {};
+  const phase = job.phase || "idle";
+  const show = Boolean(state.token) && updateState && (updateState.show || phase === "running" || phase === "failed");
+  updateBanner.hidden = !show;
+  updateBanner.classList.toggle("updating", phase === "running");
+  if (!show) {
+    updateBannerText.textContent = "";
+    return;
+  }
+  updateBannerText.textContent = updateState.message || (updateState.latest ? `Update available: ${updateState.latest}` : "");
+  const running = phase === "running";
+  updateBannerGo.disabled = running || Boolean(updateState.busy) || !updateState.available;
+  updateBannerGo.textContent = running ? "Updating…" : "Update";
+  updateBannerRollback.hidden = !updateState.can_rollback || running;
+  updateBannerDismiss.hidden = running;
+}
+
+async function refreshUpdateBanner() {
+  if (!state.token) {
+    paintUpdateBanner(null);
+    return;
+  }
+  try {
+    paintUpdateBanner(await api.appUpdate());
+  } catch {
+    paintUpdateBanner(null);
+  }
+}
+
+function startUpdatePoll() {
+  clearInterval(updatePoll);
+  refreshUpdateBanner();
+  updatePoll = setInterval(refreshUpdateBanner, 60000);
+}
+
+updateBannerGo.addEventListener("click", async () => {
+  if (updateState && updateState.busy) {
+    paintUpdateBanner({ ...updateState, show: true, message: "A job is running. Wait until it finishes, then update." });
+    return;
+  }
+  try {
+    await api.startAppUpdate();
+    paintUpdateBanner({ ...(updateState || {}), show: true, available: true, job: { phase: "running", line: "Updating Waerhouse…" }, message: "Updating Waerhouse…" });
+    refreshUpdateBanner();
+  } catch (err) {
+    paintUpdateBanner({ ...(updateState || {}), show: true, message: (err && err.detail) || "The update failed." });
+  }
+});
+updateBannerRollback.addEventListener("click", async () => {
+  try {
+    await api.rollbackAppUpdate();
+    refreshUpdateBanner();
+  } catch (err) {
+    paintUpdateBanner({ ...(updateState || {}), show: true, message: (err && err.detail) || "Rollback failed." });
+  }
+});
+updateBannerDismiss.addEventListener("click", async () => {
+  try {
+    paintUpdateBanner(await api.dismissAppUpdate());
+  } catch {
+    updateBanner.hidden = true;
+  }
+});
+
 function setConnection(status) {
   state.connection = status;
   state.bannerFlash = status === "open";
-  updateBanner();
+  paintConnectionBanner();
   clearTimeout(bannerTimer);
   if (status === "open") {
     bannerTimer = setTimeout(() => {
       state.bannerFlash = false;
-      updateBanner();
+      paintConnectionBanner();
     }, 1200);
   }
 }
@@ -144,7 +259,15 @@ function updateTabs(route) {
   const hidden = route.name === "pair" || route.name === "chat" || route.name === "new-chat" || route.name === "agent-edit" || route.name === "room";
   tabs.hidden = hidden;
   const underMore = route.name === "agents" || route.name === "settings" || route.name === "more";
-  const current = underMore ? "#/more" : route.name === "trading" ? "#/trading" : route.name === "eche" ? "#/eche" : route.name === "resources" ? "#/resources" : "#/chats";
+    if (me.features && typeof me.features === "object") {
+      state.features = { ...me.features, media_editor: Boolean(me.features.media_editor) };
+      for (const link of tabs.querySelectorAll('a[data-feature="media_editor"]')) {
+        link.hidden = !state.features.media_editor;
+      }
+    }
+    if (Array.isArray(me.extensions)) {
+      syncExtensionTabs(me.extensions);
+    }
   statusStrip.update(Boolean(state.token) && !hidden);
   for (const link of tabs.querySelectorAll("a")) {
     if (!hidden && link.getAttribute("href") === current) link.setAttribute("aria-current", "page");
@@ -199,7 +322,9 @@ function signOut(notice = "This phone was signed out. Pair again.") {
   state.pairNotice = notice;
   state.serverVersion = "";
   stopStream();
-  updateBanner();
+  paintConnectionBanner();
+  clearInterval(updatePoll);
+  paintUpdateBanner(null);
   if ((location.hash || "#/pair") !== "#/pair") location.hash = "#/pair";
   else render();
 }
@@ -304,10 +429,10 @@ async function refreshLists() {
     state.deviceName = me.device_name || state.deviceName;
     state.deviceId = me.device_id || state.deviceId;
     if (me.features && typeof me.features === "object") {
-      state.features = { trading: Boolean(me.features.trading) };
-      for (const link of tabs.querySelectorAll('a[data-feature="trading"]')) {
-        link.hidden = !state.features.trading;
-      }
+      state.features = { ...me.features };
+    }
+    if (Array.isArray(me.extensions)) {
+      syncExtensionTabs(me.extensions);
     }
     saveSession();
   }
@@ -480,6 +605,7 @@ async function paired(origin, code, name) {
   state.pairNotice = "";
   saveSession();
   startStream();
+  startUpdatePoll();
   await refreshAndPaint();
   if (location.hash !== "#/chats") location.hash = "#/chats";
   else render();
@@ -510,7 +636,7 @@ function render() {
     state.activeChatId = null;
     document.title = "Waerhouse";
   }
-  updateBanner();
+  paintConnectionBanner();
   updateTabs(route);
   if (view && route.key === viewKey) {
     view.update?.();
@@ -563,12 +689,31 @@ function render() {
     view = mountAgents(viewRoot, { onRefresh: refreshAndPaint });
   } else if (route.name === "settings") {
     view = mountSettings(viewRoot, { onSaveServer: saveServer, onUnpair: unpair });
-  } else if (route.name === "trading" && state.features.trading) {
-    const holder = { active: true, inner: null, render() { if (this.inner && this.inner.render) this.inner.render(); }, destroy() { this.active = false; if (this.inner && this.inner.destroy) this.inner.destroy(); } };
-    view = holder;
-    import("./trading.js").then(({ mountTrading }) => {
-      if (holder.active) holder.inner = mountTrading(viewRoot, { api });
-    }).catch(() => {});
+  } else if (route.name === "ext") {
+    const ext = (state.extensions || []).find((e) => e.id === route.id);
+    if (!ext || !ext.module_url) {
+      view = mountExtensionOffline(viewRoot, { id: route.id, label: route.id }, () => render(true));
+    } else {
+      ensureExtensionCss(ext);
+      const holder = {
+        active: true,
+        inner: null,
+        render() { if (this.inner && this.inner.render) this.inner.render(); },
+        destroy() { this.active = false; if (this.inner && this.inner.destroy) this.inner.destroy(); },
+      };
+      view = holder;
+      import(ext.module_url).then((mod) => {
+        if (!holder.active) return;
+        const mountFn = mod.mount || mod.default;
+        if (typeof mountFn === "function") {
+          holder.inner = mountFn(viewRoot, { api, ext, request: (m, p, b) => api.request(m, p, b) });
+        } else {
+          holder.inner = mountExtensionOffline(viewRoot, ext, () => render(true));
+        }
+      }).catch(() => {
+        if (holder.active) holder.inner = mountExtensionOffline(viewRoot, ext, () => render(true));
+      });
+    }
   } else if (route.name === "eche") {
     view = mountEche(viewRoot, { api });
   } else if (route.name === "resources") {
@@ -680,6 +825,7 @@ function boot() {
   if (state.token) {
     startStream();
     refreshAndPaint();
+    startUpdatePoll();
   }
   if ("serviceWorker" in navigator && window.isSecureContext) {
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});

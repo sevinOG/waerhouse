@@ -2209,6 +2209,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/eche/install":
             self._send(200, host.eche_install_status())
             return
+        if path == "/api/v1/update":
+            from waerhouse.update.service import banner_state
+
+            self._send(200, banner_state(host))
+            return
         if path == "/api/v1/eche/settings":
             if getattr(self, "_who", "") != "host":
                 self._error(403, "forbidden")
@@ -2414,6 +2419,29 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/eche/rollback":
             self._send(200, host.eche_rollback())
+            return
+        if path == "/api/v1/update":
+            from waerhouse.update.apply import UpdateError
+            from waerhouse.update.service import start_update
+
+            try:
+                self._send(200, start_update(host, confirm=body.get("confirm") is True))
+            except UpdateError as exc:
+                self._error(exc.status, exc.line)
+            return
+        if path == "/api/v1/update/rollback":
+            from waerhouse.update.apply import UpdateError
+            from waerhouse.update.service import rollback_now
+
+            try:
+                self._send(200, rollback_now(host, confirm=body.get("confirm") is True))
+            except UpdateError as exc:
+                self._error(exc.status, exc.line)
+            return
+        if path == "/api/v1/update/dismiss":
+            from waerhouse.update.service import dismiss
+
+            self._send(200, dismiss(host))
             return
         if path == "/api/v1/eche/models":
             if getattr(self, "_who", "") != "host":

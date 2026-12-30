@@ -22,19 +22,10 @@ from pathlib import Path, PurePosixPath
 
 # Paths listed in docs/PUBLIC_EXPORT.md
 DROP_PREFIXES = (
-    "waerhouse/trading/",
-    "tests/fixtures/trading/",
     "waerhouse/localgen/v2a/",
 )
 
 DROP_FILES = {
-    # docs/PUBLIC_EXPORT.md
-    "waerhouse/ui/trading_page.py",
-    "waerhouse/ui/ai_picker_panel.py",
-    "mobile_web/js/trading.js",
-    "tests/test_trading.py",
-    "tests/test_ai_picker.py",
-    "tests/test_research_shadows.py",
     # Hero GGUF downloader (excluded from public build)
     "waerhouse/runtime/download.py",
     "waerhouse/runtime/gguf_tool.py",

@@ -437,18 +437,39 @@ class MobileRuntime:
         app.router.add_get("/api/v1/media/avatar/{agent_id}", self._avatar)
         app.router.add_get("/api/v1/media/{media_id}", self._media)
         app.router.add_get("/api/v1/stream", self._stream)
-        from waerhouse.features import trading_enabled
+        # Generic extension hooks: discovery, health, static assets, custom routes, and HTTP proxy.
+        from waerhouse import extensions as _extensions
+
+        _extensions.discover()
+        app.router.add_get("/api/v1/extensions", self._extensions_list)
+        app.router.add_get("/api/v1/extensions/{ext_id}/health", self._extension_health)
+        app.router.add_get("/ext/{ext_id}/{tail:.*}", self._extension_asset)
+        for _ext in _extensions.registry().all():
+            if _ext.register_routes is not None:
+                try:
+                    _ext.register_routes(app, self)
+                except Exception:
+                    pass
+            if _ext.base_url and _ext.api_prefix:
+                _proxy = self._make_extension_proxy(_ext)
+                for _method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                    app.router.add_route(_method, _ext.api_prefix, _proxy)
+                    app.router.add_route(_method, f"{_ext.api_prefix}/{{tail:.*}}", _proxy)
+        from waerhouse.features import media_editor_enabled
 
         _store = getattr(self.host, "store", None)
         _settings = _store.settings() if _store is not None else None
-        if trading_enabled(_settings):
-            # Read-only trading feed. Same bearer auth as every other /api route. No control routes.
-            app.router.add_get("/api/v1/trading/status", self._trading_status)
-            app.router.add_get("/api/v1/trading/events", self._trading_events)
-            # AI picker: read settings/picks, list models, and write only ai_picker_settings.json.
-            app.router.add_get("/api/v1/trading/ai-picker", self._ai_picker_get)
-            app.router.add_get("/api/v1/trading/ai-picker/models", self._ai_picker_models)
-            app.router.add_post("/api/v1/trading/ai-picker", self._ai_picker_save)
+        if media_editor_enabled(_settings):
+            app.router.add_get("/api/v1/media-lib/items", self._media_lib_items)
+            app.router.add_post("/api/v1/media-lib/upload", self._media_lib_upload)
+            app.router.add_get("/api/v1/media-lib/items/{item_id}/file", self._media_lib_file)
+            app.router.add_get("/api/v1/media-lib/items/{item_id}/thumb", self._media_lib_thumb)
+            app.router.add_delete("/api/v1/media-lib/items/{item_id}", self._media_lib_delete)
+            app.router.add_get("/api/v1/media-lib/jobs", self._media_lib_jobs)
+            app.router.add_post("/api/v1/media-lib/jobs/{job_id}/cancel", self._media_lib_cancel_job)
+            app.router.add_get("/api/v1/media-lib/edls", self._media_lib_edls)
+            app.router.add_post("/api/v1/media-lib/edls/{edl_id}/approve", self._media_lib_approve_edl)
+            app.router.add_post("/api/v1/media-lib/edls/{edl_id}/reject", self._media_lib_reject_edl)
         # Eche on the phone: status light plus Run / Stop. Same bearer auth. Calls the desktop host's own methods.
         app.router.add_get("/api/v1/eche/status", self._eche_status)
         app.router.add_post("/api/v1/eche/run", self._eche_run)
@@ -457,6 +478,10 @@ class MobileRuntime:
         app.router.add_get("/api/v1/eche/feed", self._eche_feed)
         # Eche versions on the phone: list, switch (confirm), previous (confirm), switch progress.
         app.router.add_get("/api/v1/eche/versions", self._eche_versions)
+        app.router.add_get("/api/v1/update", self._app_update)
+        app.router.add_post("/api/v1/update", self._app_update_start)
+        app.router.add_post("/api/v1/update/rollback", self._app_update_rollback)
+        app.router.add_post("/api/v1/update/dismiss", self._app_update_dismiss)
         app.router.add_get("/api/v1/eche/versions/status", self._eche_versions_status)
         app.router.add_post("/api/v1/eche/versions/switch", self._eche_versions_switch)
         app.router.add_post("/api/v1/eche/versions/previous", self._eche_versions_previous)
@@ -507,8 +532,19 @@ class MobileRuntime:
         settings = store.settings() if store is not None else None
         return features_dict(settings)
 
+    def _extensions(self) -> list[dict]:
+        from waerhouse import extensions
+
+        extensions.discover()
+        return extensions.registry().mobile_descriptors()
+
     async def _health(self, request: web.Request) -> web.Response:
-        return web.json_response({"ok": True, "version": __version__, "features": self._features()})
+        return web.json_response({
+            "ok": True,
+            "version": __version__,
+            "features": self._features(),
+            "extensions": self._extensions(),
+        })
 
     async def _pair(self, request: web.Request) -> web.Response:
         try:
@@ -551,65 +587,83 @@ class MobileRuntime:
                 cursors[room_id] = str(rows[-1].get("id") or "")
         self.auth.note_reads(device_id, cursors)
 
-    async def _trading_status(self, request: web.Request) -> web.Response:
-        from waerhouse.trading import service as trading_service
+    async def _extensions_list(self, request: web.Request) -> web.Response:
+        return web.json_response({"extensions": self._extensions()})
 
-        store = getattr(self.host, "store", None)
-        payload = await asyncio.to_thread(trading_service.status_payload, store)
-        return web.json_response(payload)
+    async def _extension_health(self, request: web.Request) -> web.Response:
+        from waerhouse import extensions
 
-    async def _ai_picker_get(self, request: web.Request) -> web.Response:
-        from waerhouse.trading import service as trading_service
+        ext = extensions.registry().get(request.match_info.get("ext_id", ""))
+        if ext is None:
+            return _json_error(404, "not_found", "Unknown extension.")
+        payload = await extensions.check_extension_health(ext)
+        return web.json_response(payload, status=200 if payload.get("online") else 503)
 
-        store = getattr(self.host, "store", None)
-        payload = await asyncio.to_thread(trading_service.ai_picker_payload, store)
-        return web.json_response(payload)
+    async def _extension_asset(self, request: web.Request) -> web.StreamResponse:
+        from waerhouse import extensions
 
-    async def _ai_picker_models(self, request: web.Request) -> web.Response:
-        from waerhouse.trading import service as trading_service
+        ext = extensions.registry().get(request.match_info.get("ext_id", ""))
+        if ext is None:
+            return web.Response(status=404, text="Not found")
+        tail = request.match_info.get("tail", "")
+        local = extensions.resolve_extension_asset(ext, tail)
+        if local is not None:
+            return web.FileResponse(local, headers={"Cache-Control": "no-store"})
+        if ext.base_url:
+            clean = tail.lstrip("/")
+            if not clean or ".." in Path(clean).parts:
+                return web.Response(status=404, text="Not found")
+            return await extensions.proxy_extension_request(request, ext, target_path=f"/mobile/{clean}")
+        return web.Response(status=404, text="Not found")
 
-        store = getattr(self.host, "store", None)
-        provider = str(request.query.get("provider") or "grokbot")[:120]
-        payload = await asyncio.to_thread(trading_service.ai_picker_models, provider, store)
-        return web.json_response(payload)
+    def _make_extension_proxy(self, ext):
+        from waerhouse import extensions
 
-    async def _ai_picker_save(self, request: web.Request) -> web.Response:
-        from waerhouse.trading import service as trading_service
+        async def _handler(request: web.Request) -> web.StreamResponse:
+            return await extensions.proxy_extension_request(request, ext)
 
-        body = await self._read_body(request)
-        if isinstance(body, web.Response):
-            return body
-        store = getattr(self.host, "store", None)
+        return _handler
+
+    async def _app_update(self, request: web.Request) -> web.Response:
+        from waerhouse.update.service import banner_state
+
+        return web.json_response(await asyncio.to_thread(banner_state, self.host))
+
+    async def _app_update_body(self, request: web.Request) -> dict | None:
         try:
-            payload = await asyncio.to_thread(trading_service.ai_picker_save, body, store)
-        except ValueError as exc:
-            return _json_error(400, "bad_request", str(exc)[:180])
-        except OSError as exc:
-            return _json_error(500, "error", f"Could not write the picker settings ({type(exc).__name__}).")
-        return web.json_response(payload)
+            body = await request.json()
+        except Exception:
+            body = None
+        return body if isinstance(body, dict) else None
 
-    async def _trading_events(self, request: web.Request) -> web.Response:
-        from waerhouse.trading import service as trading_service
+    async def _app_update_start(self, request: web.Request) -> web.Response:
+        from waerhouse.update.apply import UpdateError
+        from waerhouse.update.service import start_update
 
-        query = request.query
+        body = await self._app_update_body(request)
+        if body is None or body.get("confirm") is not True:
+            return _json_error(400, "confirm_required", "Confirm the action first.")
+        try:
+            return web.json_response(await asyncio.to_thread(start_update, self.host, confirm=True))
+        except UpdateError as exc:
+            return _json_error(exc.status, exc.code, exc.line)
 
-        def _int(name):
-            raw = query.get(name)
-            if raw is None or raw == "":
-                return None
-            try:
-                return int(raw)
-            except ValueError:
-                return None
+    async def _app_update_rollback(self, request: web.Request) -> web.Response:
+        from waerhouse.update.apply import UpdateError
+        from waerhouse.update.service import rollback_now
 
-        limit = _int("limit") or 200
-        store = getattr(self.host, "store", None)
-        payload = await asyncio.to_thread(
-            lambda: trading_service.events_payload(
-                store, since=_int("since"), generation=_int("generation"), limit=limit
-            )
-        )
-        return web.json_response(payload)
+        body = await self._app_update_body(request)
+        if body is None or body.get("confirm") is not True:
+            return _json_error(400, "confirm_required", "Confirm the action first.")
+        try:
+            return web.json_response(await asyncio.to_thread(rollback_now, self.host, confirm=True))
+        except UpdateError as exc:
+            return _json_error(exc.status, exc.code, exc.line)
+
+    async def _app_update_dismiss(self, request: web.Request) -> web.Response:
+        from waerhouse.update.service import dismiss
+
+        return web.json_response(await asyncio.to_thread(dismiss, self.host))
 
     async def _eche_status(self, request: web.Request) -> web.Response:
         from waerhouse.mobile import eche_view
@@ -822,6 +876,7 @@ class MobileRuntime:
             "device_id": device["id"],
             "device_name": device["name"],
             "features": self._features(),
+            "extensions": self._extensions(),
         })
 
     async def _agents(self, request: web.Request) -> web.Response:

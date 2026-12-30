@@ -1,4 +1,4 @@
-// Shared model dropdown helper for mobile_web (Agent editor, Trading AI picker, Eche tab).
+// Shared model dropdown helper for mobile_web (Agent editor, Eche tab).
 // Uses menuSelect (button + sheet) instead of native <select>, which fails to open reliably in
 // Android Chrome and the APK WebView. Handles async loading, sequence-token cancellation,
 // preserving the saved value even when absent from the server list, and surfacing errors.

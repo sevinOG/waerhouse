@@ -20,7 +20,6 @@ ICONS = {
     "Resources": "\U0001f4ca",
     "Models": "\U0001f9e0",
     "Lab": "\U0001f9ea",
-    "Trading": "\U0001f4c8",
     "Settings": "\u2699",
 }
 
@@ -168,9 +167,16 @@ class RuntimeStatusCard(QFrame):
 class NavRail(QFrame):
     """Vertical menu that drives the main tab widget."""
 
+    #: Called with a tab key; returns its standalone spec or None (set by MainWindow).
+    standalone_lookup = None
+
     def __init__(self, tabs, parent=None):
         super().__init__(parent)
         self.setObjectName("navRail")
+        self.tab_keys: dict[QWidget, str] = {}
+        self.saved_order: list[str] = []
+        self.default_keys: list[str] = []
+        self.drag = None
         self.setMinimumWidth(150)  # narrow windows may squeeze the menu; it prefers 224
         self.setMaximumWidth(224)
         self._tabs = tabs
@@ -193,36 +199,90 @@ class NavRail(QFrame):
         self._settings_item: NavItem | None = None
         tabs.currentChanged.connect(lambda _i: self.sync())
 
+    def page_key(self, page) -> str:
+        key = self.tab_keys.get(page)
+        if key:
+            return key
+        index = self._tabs.indexOf(page)
+        text = self._tabs.tabText(index) if index >= 0 else ""
+        return (text.split(" ")[0] or text).lower()
+
+    def standalone_for(self, key: str):
+        lookup = self.standalone_lookup
+        if not callable(lookup):
+            return None
+        try:
+            return lookup(key)
+        except Exception:
+            return None
+
+    def ordered_keys(self) -> list[str]:
+        out = []
+        for i in range(self._list.count()):
+            w = self._list.itemAt(i).widget()
+            key = getattr(w, "tab_key", "")
+            if key:
+                out.append(key)
+        return out
+
     def rebuild(self) -> None:
+        from waerhouse.standalone import merge_tab_order
+
         tabs = self._tabs
         while self._list.count():
             item = self._list.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.removeEventFilter(self.drag) if self.drag is not None else None
                 widget.setParent(None)
                 widget.deleteLater()
         self.items.clear()
         pages = [tabs.widget(i) for i in range(tabs.count())]
         order = sorted(range(len(pages)), key=lambda i: self._rank(tabs.tabText(i)))
-        settings_button = None
-        for i in order:
+        default_keys = [self.page_key(pages[i]) for i in order]
+        if "settings" in default_keys:  # Settings sits last by default, below any extension tabs
+            default_keys = [k for k in default_keys if k != "settings"] + ["settings"]
+        self.default_keys = default_keys
+        by_key = {self.page_key(pages[i]): i for i in order}
+        ordered = merge_tab_order(default_keys, self.saved_order)
+        for key in ordered:
+            i = by_key[key]
             label = tabs.tabText(i).split(" ")[0] or tabs.tabText(i)
             button = NavItem(label)
+            button.tab_key = key
             page = pages[i]
-            button.clicked.connect(lambda _c=False, p=page: tabs.setCurrentWidget(p))
+            button.clicked.connect(lambda _c=False, p=page, b=button: self._activate(p, b))
+            button.installEventFilter(self._drag())
+            button.setToolTip(
+                "Drag to reorder. Drag out of the window to open it in its own window."
+                if self.standalone_for(key) is not None else "Drag to reorder."
+            )
             self.items[page] = button
-            if label == "Settings":
-                settings_button = button  # Settings sits last, above the runtime card
-                continue
             self._list.addWidget(button)
-        if settings_button is not None:
-            self._list.addWidget(settings_button)
         self.sync()
+
+    def _drag(self):
+        if self.drag is None:
+            from waerhouse.ui.tab_popout import NavDragController
+
+            self.drag = NavDragController(self)
+        return self.drag
+
+    def _activate(self, page, button) -> None:
+        if self.drag is not None and self.drag.suppress_click:
+            self.drag.suppress_click = False
+            self.sync()
+            return
+        self._tabs.setCurrentWidget(page)
+
+    def set_saved_order(self, order: list[str]) -> None:
+        self.saved_order = list(order or [])
+        self.rebuild()
 
     @staticmethod
     def _rank(text: str) -> int:
         label = text.split(" ")[0]
-        order = ["Chat", "Agents", "Eche", "Resources", "Models", "Lab", "Trading", "Settings"]
+        order = ["Chat", "Agents", "Eche", "Resources", "Models", "Lab", "Settings"]
         return order.index(label) if label in order else 50
 
     def sync(self) -> None:

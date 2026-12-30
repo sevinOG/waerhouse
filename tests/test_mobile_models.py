@@ -131,22 +131,12 @@ def test_eche_models_not_installed(phone, monkeypatch):
     asyncio.run(check())
 
 
-def test_mobile_web_uses_shared_model_select_and_trade_stays_readonly():
-    from waerhouse import features
-
+def test_mobile_web_uses_shared_model_select():
     root = Path(__file__).resolve().parents[1] / "mobile_web" / "js"
     manage = (root / "manage.js").read_text(encoding="utf-8")
     eche = (root / "eche.js").read_text(encoding="utf-8")
     assert "createModelSelect" in manage
     assert "createModelSelect" in eche
-    trading_js = root / "trading.js"
-    if trading_js.is_file():
-        trading = trading_js.read_text(encoding="utf-8")
-        assert "createModelSelect" in trading
-        assert 'el("select"' not in trading
-        assert "buy" not in trading.lower().replace("no buy/sell", "")
-    else:
-        assert not features.trading_package_present()
 
 
 def test_eche_reasoning_get_and_set(phone, monkeypatch):

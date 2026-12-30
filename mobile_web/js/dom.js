@@ -23,7 +23,7 @@ const ICONS = {
   agents: '<circle cx="12" cy="9" r="3"/><path d="M6.5 18.5c1.1-2.3 3-3.5 5.5-3.5s4.4 1.2 5.5 3.5"/>',
   settings: '<path d="M4 8h16"/><path d="M4 12h16"/><path d="M4 16h16"/><path d="M8 8h.01"/><path d="M15 12h.01"/><path d="M11 16h.01"/>',
   eche: '<circle cx="12" cy="12" r="7"/><path d="M9.5 11h.01"/><path d="M14.5 11h.01"/><path d="M9.5 14.5c1.5 1 3.5 1 5 0"/>',
-  trading: '<path d="M4 17l5-5 3 3 7-8"/><path d="M15 7h4v4"/>',
+  media: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/>',
   resources: '<circle cx="12" cy="12" r="7"/><path d="M12 12V7"/><path d="M12 12l4 2"/>',
   plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
   trash: '<path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 13h8l1-13"/>',

@@ -96,17 +96,14 @@ def _migrate_settings(data: dict) -> bool:
 COLLAB_ALIASES = {"collab", "collaborative", "collaboration", "collaborative mode", "collaboration mode"}
 
 
-def _normalize_trading(current: dict) -> None:
-    current["trading_enabled"] = bool(current.get("trading_enabled"))
-    for key in (
-        "trading_feed_dir",
-        "trading_status_path",
-        "trading_events_path",
-    ):
-        current[key] = str(current.get(key) or "").strip()
+def _normalize_media_editor(current: dict) -> None:
     raw_features = current.get("features")
     feats = dict(raw_features) if isinstance(raw_features, dict) else {}
-    current["features"] = {"trading": bool(feats.get("trading")) or current["trading_enabled"]}
+    current["media_editor_enabled"] = bool(current.get("media_editor_enabled"))
+    current["media_ffmpeg_path"] = str(current.get("media_ffmpeg_path") or "").strip()
+    current["features"] = {
+        "media_editor": bool(feats.get("media_editor")) or current["media_editor_enabled"],
+    }
 
 
 def _normalize_mobile(base: dict) -> None:
@@ -718,14 +715,10 @@ class Store:
             "mobile_allow_loopback": False,
             "mobile_tls_cert": "",
             "mobile_tls_key": "",
-            # Build/config feature flags. Trading is off by default for public builds.
-            "features": {"trading": False},
-            # Trading status tab. Off by default.
-            "trading_enabled": False,
-            # Default feed folder: where the PC-side feed exporter writes the merged files.
-            "trading_feed_dir": str(Path.home() / "trading_feed") if os.name == "nt" else "",
-            "trading_status_path": "",
-            "trading_events_path": "",
+            # Build/config feature flags.
+            "features": {"media_editor": False},
+            "media_editor_enabled": False,
+            "media_ffmpeg_path": "",
         }
         base.update({k: v for k, v in data.items() if k in base or k == "data_dir_note"})
         base["allow_remote"] = bool(base.get("allow_remote"))
@@ -946,10 +939,8 @@ class Store:
                 "mobile_tls_cert",
                 "mobile_tls_key",
                 "features",
-                "trading_enabled",
-                "trading_feed_dir",
-                "trading_status_path",
-                "trading_events_path",
+                "media_editor_enabled",
+                "media_ffmpeg_path",
             ):
                 if key in updates:
                     current[key] = updates[key]
@@ -967,7 +958,6 @@ class Store:
                 current["context_compact_threshold"] = clamp_threshold(current.get("context_compact_threshold"))
             current["allow_remote"] = bool(current.get("allow_remote"))
             _normalize_mobile(current)
-            _normalize_trading(current)
             if raw.get("window_close_v2"):
                 current["window_close_v2"] = True
             for dead in (*_DEAD_COLLAB_KEYS, "imagine_output_checker", "collab_no_progress_turns"):

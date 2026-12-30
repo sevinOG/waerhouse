@@ -378,6 +378,13 @@ class AgentForm(QWidget):
         self.tool_media.setChecked(bool(self.agent.get("tool_media")) and self._media_allowed)
         self.tool_audio.setChecked(bool(self.agent.get("tool_audio")) and self._media_allowed)
         self.tool_phone.setChecked(bool(self.agent.get("tool_phone")))
+        self.tool_video_edit = QCheckBox("Video editing")
+        self.tool_video_edit.setObjectName("toolVideoEdit")
+        self.tool_video_edit.setToolTip("Lets this agent cut, splice, reframe, and auto-edit videos in the local Media Library.")
+        self.tool_video_edit.setChecked(bool(self.agent.get("tool_video_edit")))
+        from waerhouse.features import media_editor_enabled
+        if not media_editor_enabled():
+            self.tool_video_edit.setVisible(False)
         self.auto_approve = QCheckBox("Auto-approve tools")
         self.auto_approve.setObjectName("autoApproveTools")
         self.auto_approve.setChecked(bool(self.agent.get("auto_approve_tools")))
@@ -419,7 +426,7 @@ class AgentForm(QWidget):
             self.tool_audio.setVisible(False)
         tools = QVBoxLayout()
         for box in (self.tool_search, self.tool_fetch, self.tool_files, self.tool_shell, self.tool_media, self.tool_audio,
-                    self.tool_phone, self.tool_swarm, self.swarm_shell, self.swarm_worker, self.auto_approve):
+                    self.tool_phone, self.tool_video_edit, self.tool_swarm, self.swarm_shell, self.swarm_worker, self.auto_approve):
             tools.addWidget(box)
         tools_wrap = QWidget()
         tools_wrap.setLayout(tools)
@@ -870,6 +877,7 @@ class AgentForm(QWidget):
             "tool_media": self.tool_media.isChecked() and self._media_allowed,
             "tool_audio": self.tool_audio.isChecked() and self._media_allowed,
             "tool_phone": self.tool_phone.isChecked(),
+            "tool_video_edit": self.tool_video_edit.isChecked(),
             "auto_approve_tools": self.auto_approve.isChecked(),
             "tool_swarm": self.tool_swarm.isChecked() and not self.swarm_worker.isChecked(),
             "swarm_shell": self.tool_swarm.isChecked() and self.swarm_shell.isChecked()
