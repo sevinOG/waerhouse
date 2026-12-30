@@ -140,7 +140,8 @@ def test_launch_uses_pythonw_and_hidden_console_flags(tmp_path, monkeypatch):
     sa.launch_standalone(spec, popen=fake_popen)
     argv, kwargs = calls[0]
     assert Path(argv[0]).name.lower() != "python.exe"
-    assert argv[1] == str(tmp_path / "Trade" / "launch_trade.pyw")
+    # The manifest joins {dir} with a forward slash; Windows accepts either separator.
+    assert Path(argv[1]) == tmp_path / "Trade" / "launch_trade.pyw"
     assert kwargs["creationflags"] == 0x08000000
     assert kwargs["cwd"] == str(tmp_path / "Trade")
     assert kwargs["stdout"] == subprocess.DEVNULL
