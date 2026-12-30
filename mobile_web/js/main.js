@@ -50,7 +50,55 @@ const viewRoot = el("div", { class: "view" });
 const statusStrip = mountStatusStrip({ api: { resources: () => api.resources(), queue: () => api.queue() }, isSignedIn: () => Boolean(state.token) });
 const tabs = buildTabs();
 const toastNode = el("div", { id: "toast", role: "status" });
-app.append(banner, updateBanner, statusStrip.node, viewRoot, tabs, toastNode);
+const migrationBanner = el("div", { class: "update-banner", id: "migration-banner", role: "status" });
+migrationBanner.hidden = true;
+const migrationText = el("span", { class: "update-banner-text" });
+const migrationGo = el("button", { type: "button", class: "update-banner-go", text: "Install" });
+const migrationDismiss = el("button", { type: "button", class: "update-banner-dismiss", text: "Dismiss" });
+migrationBanner.append(migrationText, migrationGo, migrationDismiss);
+let migrationState = null;
+
+async function refreshMigrationBanner() {
+  if (!state.token) { migrationBanner.hidden = true; return; }
+  try {
+    const data = await api.standaloneMigration();
+    migrationState = data;
+    const show = Boolean(data && data.show && Array.isArray(data.apps) && data.apps.length);
+    migrationBanner.hidden = !show;
+    if (show) {
+      migrationText.textContent = data.message || "Standalone apps now install separately — Install";
+      migrationGo.textContent = data.action_label || "Install";
+      migrationGo.disabled = false;
+    }
+  } catch {
+    migrationBanner.hidden = true;
+  }
+}
+
+migrationGo.addEventListener("click", async () => {
+  const apps = (migrationState && migrationState.apps) || [];
+  if (!apps.length) return;
+  migrationGo.disabled = true;
+  migrationGo.textContent = "Installing…";
+  try {
+    for (const a of apps) {
+      await api.standaloneInstallStart(a.id);
+    }
+    migrationText.textContent = "Installing standalone app(s)… refresh in a moment.";
+  } catch (err) {
+    migrationText.textContent = (err && err.message) || "Install failed";
+    migrationGo.disabled = false;
+    migrationGo.textContent = "Install";
+  }
+});
+
+migrationDismiss.addEventListener("click", async () => {
+  const ids = ((migrationState && migrationState.apps) || []).map((a) => a.id);
+  migrationBanner.hidden = true;
+  try { await api.standaloneMigrationDismiss(ids); } catch {}
+});
+
+app.append(banner, updateBanner, migrationBanner, statusStrip.node, viewRoot, tabs, toastNode);
 
 let view = null;
 let viewKey = "";
@@ -267,6 +315,7 @@ function updateTabs(route) {
     }
     if (Array.isArray(me.extensions)) {
       syncExtensionTabs(me.extensions);
+  refreshMigrationBanner();
     }
   statusStrip.update(Boolean(state.token) && !hidden);
   for (const link of tabs.querySelectorAll("a")) {
@@ -498,368 +547,3 @@ async function ensureChat(chatId) {
   } catch (error) {
     if (error.status === 401) return;
     box.loaded = true;
-    toast(error.detail || "Could not load messages");
-  } finally {
-    box.loading = false;
-  }
-  if (viewKey === `chat:${chatId}` && view?.rebuild) view.rebuild({ stick: true, pin: true });
-}
-
-async function onSend(payload) {
-  const chatId = state.activeChatId;
-  if (!chatId) return;
-  const text = typeof payload === "string" ? payload : (payload && payload.text) || "";
-  const files = typeof payload === "string" ? [] : (payload && payload.files) || [];
-  const attachments = typeof payload === "string" ? [] : (payload && payload.attachments) || [];
-  if (!text && !files.length) return;
-  const clientId = uuid();
-  addPending(chatId, text, clientId, attachments, files);
-  paintChat(chatId, { pin: true });
-  try {
-    const response = await api.send(chatId, text, clientId, files);
-    ackPending(chatId, clientId, response.message_id);
-    paintChat(chatId, { pin: true });
-  } catch (error) {
-    if (error.status === 401) return;
-    failPending(clientId, error.detail || error.message);
-    paintChat(chatId, { pin: true });
-  }
-}
-
-async function retry(message) {
-  retryPending(message);
-  paintChat(message.chat_id, { pin: true });
-  try {
-    const response = await api.send(message.chat_id, message.text, message.clientId, message.files || []);
-    ackPending(message.chat_id, message.clientId, response.message_id);
-    paintChat(message.chat_id, { pin: true });
-  } catch (error) {
-    if (error.status === 401) return;
-    failPending(message.clientId, error.detail || error.message);
-    paintChat(message.chat_id, { pin: true });
-  }
-}
-
-async function stopChat(chatId) {
-  try {
-    await api.stop(chatId);
-  } catch (error) {
-    if (error.status === 401) return;
-    toast(error.detail || (error.status === 501 ? "This server cannot stop a reply" : "Stop failed"));
-  }
-}
-
-async function loadOlder(chatId) {
-  const box = bucket(chatId);
-  if (!box.hasMore || box.loading) return;
-  const oldest = box.items.find((item) => !item.pending && !String(item.id).startsWith("local:"));
-  if (!oldest) return;
-  box.loading = true;
-  state.pausingPaint = true;
-  view?.setOlderLoading?.(true);
-  let added = 0;
-  try {
-    const beforeCount = box.items.length;
-    const response = await api.messages(chatId, { before: oldest.id, limit: 50 });
-    const messages = response?.messages || [];
-    if (!messages.length) box.hasMore = false;
-    mergePage(chatId, messages, { hasMore: !!response?.has_more, mode: "older" });
-    added = box.items.length - beforeCount;
-    if (!added) box.hasMore = false;
-    if (viewKey === `chat:${chatId}`) view?.rebuild?.({ anchor: true });
-  } catch (error) {
-    if (error.status !== 401) toast(error.detail || "Could not load earlier messages");
-  } finally {
-    box.loading = false;
-    state.pausingPaint = false;
-    view?.setOlderLoading?.(false);
-  }
-  if (added && bucket(chatId).hasMore && view?.nearTop?.()) loadOlder(chatId);
-}
-
-async function downloadFile(att) {
-  try {
-    const blob = await api.mediaBlob(att.url);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = att.name || "file";
-    link.rel = "noopener";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-  } catch (error) {
-    if (error.status !== 401) toast(error.detail || "Could not download");
-  }
-}
-
-async function paired(origin, code, name) {
-  state.serverUrl = origin;
-  state.signedOut = false;
-  saveSession();
-  const response = await api.pair(code, name);
-  state.token = response.token;
-  state.deviceId = response.device_id;
-  state.deviceName = name;
-  state.pairNotice = "";
-  saveSession();
-  startStream();
-  startUpdatePoll();
-  await refreshAndPaint();
-  if (location.hash !== "#/chats") location.hash = "#/chats";
-  else render();
-}
-
-async function saveServer(raw) {
-  const origin = normalizeServer(raw);
-  state.serverUrl = origin;
-  saveSession();
-  if (!state.token) return;
-  startStream();
-  await refreshAndPaint();
-}
-
-function unpair() {
-  state.signedOut = false;
-  signOut("Unpaired on this phone. Revoke the device from the desktop if you want that token dead.");
-}
-
-function render() {
-  const route = parseRoute();
-  if (route.name === "chat" || route.name === "room") {
-    state.activeChatId = route.id;
-    const chat = chatById(route.id);
-    if (chat) markSeen(chat);
-    document.title = chat && chat.title ? chat.title : "Waerhouse";
-  } else {
-    state.activeChatId = null;
-    document.title = "Waerhouse";
-  }
-  paintConnectionBanner();
-  updateTabs(route);
-  if (view && route.key === viewKey) {
-    view.update?.();
-    return;
-  }
-  if (view) view.destroy?.();
-  view = null;
-  viewKey = route.key;
-  viewRoot.replaceChildren();
-  if (route.name === "pair") {
-    view = mountPair(viewRoot, { onPair: paired });
-  } else if (route.name === "new-chat") {
-    view = mountNewChat(viewRoot, {
-      onBack() {
-        if (location.hash !== "#/chats") location.hash = "#/chats";
-      },
-      async onCreate(body) {
-        const created = await api.createChat(body);
-        if (created && created.chat) upsertChat(created.chat);
-        const id = created && created.chat && created.chat.id;
-        if (!id) throw new Error("The chat was not created");
-        location.hash = `#/chat/${encodeURIComponent(id)}`;
-      },
-    });
-  } else if (route.name === "agent-edit") {
-    view = mountAgentEditor(viewRoot, {
-      agentId: route.id,
-      onBack() {
-        if (location.hash !== "#/agents") location.hash = "#/agents";
-      },
-      onLoadModels(providerId, agentId) {
-        return api.providerModels(providerId, agentId);
-      },
-      async onLoad() {
-        const meta = await api.agentEditor();
-        const agent = route.id ? await api.agent(route.id) : null;
-        if (agent) upsertAgent(agent);
-        return { meta, agent };
-      },
-      async onSave(body) {
-        const saved = route.id ? await api.updateAgent(route.id, body) : await api.createAgent(body);
-        if (saved) upsertAgent(saved);
-        if (!route.id && saved && saved.id) {
-          location.hash = `#/agents/${encodeURIComponent(saved.id)}`;
-        }
-        return saved;
-      },
-    });
-  } else if (route.name === "agents") {
-    view = mountAgents(viewRoot, { onRefresh: refreshAndPaint });
-  } else if (route.name === "settings") {
-    view = mountSettings(viewRoot, { onSaveServer: saveServer, onUnpair: unpair });
-  } else if (route.name === "ext") {
-    const ext = (state.extensions || []).find((e) => e.id === route.id);
-    if (!ext || !ext.module_url) {
-      view = mountExtensionOffline(viewRoot, { id: route.id, label: route.id }, () => render(true));
-    } else {
-      ensureExtensionCss(ext);
-      const holder = {
-        active: true,
-        inner: null,
-        render() { if (this.inner && this.inner.render) this.inner.render(); },
-        destroy() { this.active = false; if (this.inner && this.inner.destroy) this.inner.destroy(); },
-      };
-      view = holder;
-      import(ext.module_url).then((mod) => {
-        if (!holder.active) return;
-        const mountFn = mod.mount || mod.default;
-        if (typeof mountFn === "function") {
-          holder.inner = mountFn(viewRoot, { api, ext, request: (m, p, b) => api.request(m, p, b) });
-        } else {
-          holder.inner = mountExtensionOffline(viewRoot, ext, () => render(true));
-        }
-      }).catch(() => {
-        if (holder.active) holder.inner = mountExtensionOffline(viewRoot, ext, () => render(true));
-      });
-    }
-  } else if (route.name === "eche") {
-    view = mountEche(viewRoot, { api });
-  } else if (route.name === "resources") {
-    view = mountResources(viewRoot, { api });
-  } else if (route.name === "more") {
-    view = mountMore(viewRoot);
-  } else if (route.name === "room") {
-    view = mountRoom(viewRoot, {
-      chatId: route.id,
-      onBack() {
-        const next = `#/chat/${encodeURIComponent(route.id)}`;
-        if (location.hash !== next) location.hash = next;
-      },
-      onLoadSettings() {
-        return api.roomSettings(route.id);
-      },
-      async onSaveSettings(body) {
-        const saved = await api.saveRoomSettings(route.id, body);
-        refreshAndPaint();
-        return saved;
-      },
-      async onRename(title) {
-        const result = await api.renameChat(route.id, title);
-        if (result && result.chat) upsertChat(result.chat);
-        refreshChrome();
-        return result && result.chat;
-      },
-      async onAdd(agentId) {
-        const result = await api.addMember(route.id, agentId);
-        if (result && result.chat) upsertChat(result.chat);
-        refreshChrome();
-        return result && result.chat;
-      },
-      async onRemove(agentId) {
-        const result = await api.removeMember(route.id, agentId);
-        if (result && result.chat) upsertChat(result.chat);
-        refreshChrome();
-        return result && result.chat;
-      },
-    });
-  } else if (route.name === "chat") {
-    view = mountChat(viewRoot, {
-      chatId: route.id,
-      onSend,
-      onStop: () => stopChat(route.id),
-      onLoadOlder: () => loadOlder(route.id),
-      onRetry: retry,
-      onBack() {
-        if (location.hash !== "#/chats") location.hash = "#/chats";
-      },
-      async onDelete() {
-        await api.deleteChat(route.id);
-        removeChat(route.id);
-        if (location.hash !== "#/chats") location.hash = "#/chats";
-        else render();
-      },
-      onFile: downloadFile,
-      mediaBlob: (url) => api.mediaBlob(url),
-      loadToolRuns: (chatId) => api.toolRuns(chatId),
-      loadToolCalls: (chatId, runId) => api.toolCalls(chatId, runId),
-    });
-    ensureChat(route.id);
-  } else {
-    view = mountChats(viewRoot, { onRefresh: refreshAndPaint });
-  }
-}
-
-function bindKeyboard() {
-  const apply = () => {
-    const viewport = window.visualViewport;
-    const frame = keyboardFrame(
-      window.innerHeight,
-      viewport ? viewport.height : window.innerHeight,
-      viewport ? viewport.offsetTop : 0,
-    );
-    const root = document.documentElement;
-    if (frame.appHeight > 0) root.style.setProperty("--app-height", `${frame.appHeight}px`);
-    root.style.setProperty("--vv-top", `${frame.offset}px`);
-    root.style.setProperty("--kb", `${frame.kb}px`);
-    view?.stickIfPinned?.();
-    const active = document.activeElement;
-    if (active && active.closest && active.closest(".composer") && active.scrollIntoView) {
-      active.scrollIntoView({ block: "nearest" });
-    }
-  };
-  apply();
-  window.addEventListener("resize", apply);
-  document.addEventListener("focusin", (event) => {
-    const target = event.target;
-    if (target && target.closest && target.closest(".composer")) requestAnimationFrame(apply);
-  });
-  const viewport = window.visualViewport;
-  if (!viewport) return;
-  viewport.addEventListener("resize", apply);
-  viewport.addEventListener("scroll", apply);
-}
-
-function boot() {
-  bindKeyboard();
-  window.addEventListener("hashchange", render);
-  window.addEventListener("offline", () => {
-    if (state.token) setConnection("offline");
-  });
-  window.addEventListener("online", () => {
-    if (state.token) startStream();
-  });
-  if (!location.hash) location.replace(state.token ? "#/chats" : "#/pair");
-  render();
-  if (state.token) {
-    startStream();
-    refreshAndPaint();
-    startUpdatePoll();
-  }
-  if ("serviceWorker" in navigator && window.isSecureContext) {
-    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
-  }
-}
-
-boot();
-
-// "More" holds the tabs that no longer fit the 5-slot bottom bar: Agents and Settings.
-function mountMore(parent) {
-  const screen = el("section", { class: "screen more" });
-  const header = el("header", { class: "header" }, [
-    el("div", { class: "header-text" }, [el("p", { class: "eyebrow", text: "Waerhouse" }), el("h1", { text: "More" })]),
-  ]);
-  const list = el("div", { class: "more-list" });
-  for (const [href, name, label, detail] of [
-    ["#/agents", "agents", "Agents", "Your agents, their models and status"],
-    ["#/settings", "settings", "Settings", "This phone, server and pairing"],
-  ]) {
-    const link = el("a", { class: "more-row", href });
-    const ic = el("span", { class: "more-icon", "aria-hidden": "true" });
-    ic.innerHTML = icon(name);
-    link.append(ic, el("span", { class: "more-copy" }, [el("strong", { text: label }), el("span", { text: detail })]), el("span", { class: "more-chevron", "aria-hidden": "true", text: "\u203a" }));
-    list.append(link);
-  }
-  if (window.WaerhouseShell && typeof window.WaerhouseShell.openSettings === "function") {
-    const phone = el("button", { type: "button", class: "more-row" });
-    const ic = el("span", { class: "more-icon", "aria-hidden": "true" });
-    ic.innerHTML = icon("settings");
-    phone.append(ic, el("span", { class: "more-copy" }, [el("strong", { text: "Phone settings" }), el("span", { text: "Chat head, phone control, and the local model" })]), el("span", { class: "more-chevron", "aria-hidden": "true", text: "\u203a" }));
-    phone.addEventListener("click", () => window.WaerhouseShell.openSettings());
-    list.append(phone);
-  }
-  screen.append(header, list);
-  parent.append(screen);
-  return { destroy() {} };
-}

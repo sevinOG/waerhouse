@@ -818,12 +818,13 @@ def allowed_tool_names(agent, media: bool = True, silent: bool = False, audio: l
 
         names.extend(DISCORD_TOOLS)
     if getattr(agent, "tool_video_edit", False):
-        from waerhouse.features import media_editor_enabled
+        from waerhouse import extensions
+        from waerhouse.tools import registry as _tool_reg
 
-        if media_editor_enabled():
-            from waerhouse.media.tools import MEDIA_EDITOR_TOOLS
-
-            names.extend(MEDIA_EDITOR_TOOLS)
+        extensions.discover()
+        for _tname in extensions.registry().tool_names_for_permission("allow_video_edit"):
+            if _tool_reg.get(_tname) is not None and _tname not in names:
+                names.append(_tname)
     if silent:
         names.append("done")
     return names

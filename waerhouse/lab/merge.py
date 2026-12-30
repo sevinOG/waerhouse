@@ -7,6 +7,8 @@ edited is the file mergekit gets. Source folders are not written.
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -126,15 +128,33 @@ def start_merge(models: list[str], preset: str, yaml_text: str | None = None, *,
     yaml_path = data_dir() / "lab" / "jobs" / job["id"] / "merge.yaml"
     job["paths"] = {"yaml": str(yaml_path), "output": str(out)}
 
+    work = out.with_name(out.name + ".part")
+
     def fn(live):
         if is_cancelled(live["id"]):
             return
         yaml_path.parent.mkdir(parents=True, exist_ok=True)
         yaml_path.write_text(text, encoding="utf-8")
-        out.mkdir(parents=True, exist_ok=True)
-        argv = [sys.executable, "-m", "mergekit.scripts.run_yaml", str(yaml_path), str(out), "--copy-tokenizer"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if work.exists():
+            shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True, exist_ok=True)
+        argv = [sys.executable, "-m", "mergekit.scripts.run_yaml", str(yaml_path), str(work), "--copy-tokenizer"]
         if gpu:
             argv.append("--cuda")
-        run(argv, spawn=spawn, job_id=live["id"])
+        try:
+            run(argv, spawn=spawn, job_id=live["id"])
+            if is_cancelled(live["id"]):
+                shutil.rmtree(work, ignore_errors=True)
+                return
+            if out.exists():
+                raise LabError(f"{out.name} already exists. Nothing was overwritten.")
+            os.rename(work, out)
+        except Exception:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        finally:
+            if is_cancelled(live["id"]) and work.exists():
+                shutil.rmtree(work, ignore_errors=True)
 
     return start_job(job, fn, scheduler_key="lab:merge-gpu" if gpu else "")

@@ -110,7 +110,9 @@ def _scale_text(scale: float) -> str:
 
 
 def _is_peft(folder: Path) -> bool:
-    return any((folder / name).is_file() for name in _PEFT_FILES)
+    has_config = (folder / "adapter_config.json").is_file()
+    has_weights = (folder / "adapter_model.safetensors").is_file() or (folder / "adapter_model.bin").is_file()
+    return has_config and has_weights
 
 
 def locate_convert_lora(root: str | Path | None = None, server_exe: str = "") -> Path:
@@ -158,8 +160,13 @@ def list_trained() -> list[dict]:
 
     rows: list[dict] = []
     seen: set[str] = set()
+    incomplete_jobs: set[str] = set()
     for job in list_jobs():
-        if str(job.get("kind") or "") != "train" or str(job.get("status") or "") != "done":
+        if str(job.get("kind") or "") != "train":
+            continue
+        if str(job.get("status") or "") != "done":
+            if job.get("id"):
+                incomplete_jobs.add(str(job["id"]))
             continue
         raw = str((job.get("paths") or {}).get("adapter") or "")
         if not raw:
@@ -188,6 +195,8 @@ def list_trained() -> list[dict]:
         except OSError:
             children = []
         for child in sorted(children, key=lambda item: item.name):
+            if child.name in incomplete_jobs:
+                continue
             found = [item for item in sorted(child.glob("*.gguf")) if item.is_file()]
             if found:
                 for item in found:

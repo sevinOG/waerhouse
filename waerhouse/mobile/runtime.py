@@ -455,21 +455,11 @@ class MobileRuntime:
                 for _method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
                     app.router.add_route(_method, _ext.api_prefix, _proxy)
                     app.router.add_route(_method, f"{_ext.api_prefix}/{{tail:.*}}", _proxy)
-        from waerhouse.features import media_editor_enabled
-
-        _store = getattr(self.host, "store", None)
-        _settings = _store.settings() if _store is not None else None
-        if media_editor_enabled(_settings):
-            app.router.add_get("/api/v1/media-lib/items", self._media_lib_items)
-            app.router.add_post("/api/v1/media-lib/upload", self._media_lib_upload)
-            app.router.add_get("/api/v1/media-lib/items/{item_id}/file", self._media_lib_file)
-            app.router.add_get("/api/v1/media-lib/items/{item_id}/thumb", self._media_lib_thumb)
-            app.router.add_delete("/api/v1/media-lib/items/{item_id}", self._media_lib_delete)
-            app.router.add_get("/api/v1/media-lib/jobs", self._media_lib_jobs)
-            app.router.add_post("/api/v1/media-lib/jobs/{job_id}/cancel", self._media_lib_cancel_job)
-            app.router.add_get("/api/v1/media-lib/edls", self._media_lib_edls)
-            app.router.add_post("/api/v1/media-lib/edls/{edl_id}/approve", self._media_lib_approve_edl)
-            app.router.add_post("/api/v1/media-lib/edls/{edl_id}/reject", self._media_lib_reject_edl)
+        # Standalone app installer & one-time migration routes (authenticated via bearer middleware)
+        app.router.add_get("/api/v1/standalone/migration", self._standalone_migration)
+        app.router.add_post("/api/v1/standalone/migration/dismiss", self._standalone_migration_dismiss)
+        app.router.add_get("/api/v1/standalone/install/{app_id}", self._standalone_install_status)
+        app.router.add_post("/api/v1/standalone/install/{app_id}", self._standalone_install_start)
         # Eche on the phone: status light plus Run / Stop. Same bearer auth. Calls the desktop host's own methods.
         app.router.add_get("/api/v1/eche/status", self._eche_status)
         app.router.add_post("/api/v1/eche/run", self._eche_run)
@@ -664,6 +654,39 @@ class MobileRuntime:
         from waerhouse.update.service import dismiss
 
         return web.json_response(await asyncio.to_thread(dismiss, self.host))
+
+    async def _standalone_migration(self, request: web.Request) -> web.Response:
+        from waerhouse.standalone_migration import check_migration
+
+        store = getattr(self.host, "store", None)
+        settings = store.settings() if store is not None else {}
+        return web.json_response(await asyncio.to_thread(check_migration, settings=settings))
+
+    async def _standalone_migration_dismiss(self, request: web.Request) -> web.Response:
+        from waerhouse.standalone_migration import dismiss_migration
+
+        body = await self._app_update_body(request) or {}
+        apps = body.get("apps") if isinstance(body.get("apps"), list) else None
+        return web.json_response(await asyncio.to_thread(dismiss_migration, apps))
+
+    async def _standalone_install_status(self, request: web.Request) -> web.Response:
+        from waerhouse.standalone_installer import manager as install_manager
+
+        app_id = str(request.match_info.get("app_id") or "").strip().lower()
+        return web.json_response(await asyncio.to_thread(install_manager().status, app_id))
+
+    async def _standalone_install_start(self, request: web.Request) -> web.Response:
+        from waerhouse import extensions, standalone as sa
+        from waerhouse.standalone_installer import known_spec, manager as install_manager
+
+        app_id = str(request.match_info.get("app_id") or "").strip().lower()
+        ext = extensions.registry().get(app_id)
+        spec = sa.spec_for_extension(ext) if ext is not None else known_spec(app_id)
+        if spec is None:
+            return _json_error(404, "not_found", f"Unknown standalone app: {app_id}")
+        if not spec.can_auto_install():
+            return _json_error(400, "not_auto_installable", f"{spec.label} cannot be auto-installed.")
+        return web.json_response(await asyncio.to_thread(install_manager().start_install, spec))
 
     async def _eche_status(self, request: web.Request) -> web.Response:
         from waerhouse.mobile import eche_view

@@ -8,6 +8,7 @@ an ollama- copy, is refused. This module does not write ollama-copies.json.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -122,9 +123,13 @@ def _publish(staged: Path, final: Path) -> None:
         try:
             if partial.exists():
                 partial.unlink()
-            staged.replace(partial)
+            shutil.copy2(staged, partial)
             _refuse_existing(final)
             os.rename(partial, final)
+            try:
+                staged.unlink()
+            except OSError:
+                pass
         except Exception:
             try:
                 partial.unlink()
@@ -203,6 +208,7 @@ def start_quantize(source: str | Path, quant: str, dest_name: str, *, root: str 
                 return
             _refuse_existing(final)
             _publish(staged, final)
+            _cleanup(work, final)
             update_job(job_id, paths={"output": str(final), "work": str(work)})
         except LabError:
             _cleanup(work, final)
