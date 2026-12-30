@@ -50,7 +50,9 @@ set +e
 (
   cd android
   chmod +x ./gradlew
-  ./gradlew connectedDebugAndroidTest --stacktrace
+  # Keep the app installed afterwards; otherwise Gradle uninstalls it and
+  # deletes files/screenshots before they can be pulled below.
+  ./gradlew connectedDebugAndroidTest --stacktrace -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true
 )
 CODE=$?
 set -e
