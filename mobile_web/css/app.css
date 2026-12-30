@@ -1981,3 +1981,33 @@ body { background: var(--bg); }
 .media-modal { width: 100%; max-width: 520px; background: #1b1826; border: 1px solid #383154; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .media-modal-title { font-weight: 700; font-size: 15px; color: #f5f6fb; }
 .media-preview-el { width: 100%; max-height: 55vh; border-radius: 8px; background: #0b0d13; }
+
+
+/* Extension tabs: same icon box and label position as the built-in tabs. */
+.tabs a > svg,
+.tabs a > img,
+.tabs a > .tab-icon {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+}
+.tabs a > .tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  line-height: 1;
+}
+.tabs a > .tab-icon svg,
+.tabs a > .tab-icon img {
+  width: 24px;
+  height: 24px;
+  display: block;
+  object-fit: contain;
+}
+.tabs a > .tab-icon.tab-icon-glyph {
+  font-size: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
