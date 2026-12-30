@@ -328,6 +328,11 @@ class MobileRuntime:
             return
         try:
             engine.reply_listener = self._on_reply
+            from waerhouse.mobile.phone_bridge import PhoneBridge
+
+            if getattr(engine, "phone_bridge", None) is None:
+                engine.phone_bridge = PhoneBridge()
+            self.phone_bridge = engine.phone_bridge
         except Exception:
             return
 
@@ -380,7 +385,7 @@ class MobileRuntime:
 
     # --- the desktop send path -------------------------------------------------------------------------------
 
-    def send_chat_message(self, chat_id: str, text: str, images: list | None = None) -> dict:
+    def send_chat_message(self, chat_id: str, text: str, images: list | None = None, phone_apk: bool = False) -> dict:
         """Phone text and files go through Host.post_message, the same method the desktop composer ends in.
 
         MainWindow._send calls HostClient.post_message, and that HTTP route calls
@@ -389,7 +394,14 @@ class MobileRuntime:
         Files are the same {b64} list the desktop composer sends, so attachments.clean
         and the adult-profile gate run inside post_message. File bytes are not logged.
         """
-        return self.host.post_message(chat_id, text, images or None, source="desktop")
+        try:
+            return self.host.post_message(
+                chat_id, text, images or None, source="desktop", phone_apk=phone_apk,
+            )
+        except TypeError as exc:
+            if "phone_apk" not in str(exc):
+                raise
+            return self.host.post_message(chat_id, text, images or None, source="desktop")
 
     # --- HTTP ----------------------------------------------------------------------------------------------------------------
 
@@ -400,6 +412,11 @@ class MobileRuntime:
         app.router.add_get("/api/v1/me", self._me)
         app.router.add_get("/api/v1/agent-editor", self._agent_editor)
         app.router.add_get("/api/v1/providers/{provider_id}/models", self._provider_models)
+        app.router.add_get("/api/v1/phone-control/models", self._phone_control_models)
+        app.router.add_post("/api/v1/phone-control/chat", self._phone_control_chat)
+        app.router.add_get("/api/v1/phone/job", self._phone_job)
+        app.router.add_post("/api/v1/phone/result", self._phone_result)
+        app.router.add_post("/api/v1/phone/stop", self._phone_stop)
         app.router.add_get("/api/v1/agents", self._agents)
         app.router.add_post("/api/v1/agents", self._create_agent)
         app.router.add_get("/api/v1/agents/{agent_id}", self._agent)
@@ -665,6 +682,65 @@ class MobileRuntime:
 
     async def _eche_stop(self, request: web.Request) -> web.Response:
         return await self._eche_action(request, "stop")
+
+    async def _phone_control_models(self, request: web.Request) -> web.Response:
+        from waerhouse.mobile import phone_control
+
+        try:
+            payload = await asyncio.to_thread(phone_control.list_models, self.host)
+        except Exception as exc:
+            return self._fail(exc)
+        return web.json_response(payload)
+
+    async def _phone_control_chat(self, request: web.Request) -> web.Response:
+        from waerhouse.mobile import phone_control
+        from waerhouse.providers.base import ProviderError, describe_exception
+
+        body = await self._read_body(request)
+        if isinstance(body, web.Response):
+            return body
+        try:
+            payload = await asyncio.to_thread(phone_control.chat, self.host, body)
+        except ProviderError as exc:
+            return _json_error(502, "error", describe_exception(exc)[:180])
+        except Exception as exc:
+            return self._fail(exc)
+        return web.json_response(payload)
+
+    def _bridge(self):
+        bridge = getattr(self, "phone_bridge", None)
+        if bridge is None:
+            engine = getattr(self.host, "engine", None)
+            bridge = getattr(engine, "phone_bridge", None) if engine is not None else None
+        return bridge
+
+    def _phone_apk(self, request: web.Request) -> bool:
+        if (request.headers.get("X-Waerhouse-Phone") or "").strip() == "1":
+            return True
+        return "WaerhouseAndroid/" in (request.headers.get("User-Agent") or "")
+
+    async def _phone_job(self, request: web.Request) -> web.Response:
+        bridge = self._bridge()
+        job = bridge.claim() if bridge is not None else None
+        return web.json_response({"job": job})
+
+    async def _phone_result(self, request: web.Request) -> web.Response:
+        body = await self._read_body(request)
+        if isinstance(body, web.Response):
+            return body
+        bridge = self._bridge()
+        if bridge is None:
+            return _json_error(409, "error", "No phone action is waiting.")
+        ok = bridge.finish(str(body.get("id") or ""), str(body.get("result") or ""))
+        if not ok:
+            return _json_error(409, "error", "That phone action is no longer waiting.")
+        return web.json_response({"ok": True})
+
+    async def _phone_stop(self, request: web.Request) -> web.Response:
+        bridge = self._bridge()
+        if bridge is not None:
+            bridge.stop()
+        return web.json_response({"stopped": True})
 
     async def _provider_models(self, request: web.Request) -> web.Response:
         provider_id = str(request.match_info.get("provider_id") or "").strip()
@@ -1062,7 +1138,7 @@ class MobileRuntime:
         loop = asyncio.get_running_loop()
         try:
             result = await loop.run_in_executor(
-                None, lambda: self.send_chat_message(chat_id, text, images),
+                None, lambda: self.send_chat_message(chat_id, text, images, phone_apk=self._phone_apk(request)),
             )
         except PermissionError:
             return _json_error(403, "forbidden", "Not available.")

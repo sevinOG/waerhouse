@@ -419,12 +419,15 @@ def worker_command(*args):
 _REQUIREMENTS_SHA = "2da89c0012843869372c57f051505989fb47f9c4f5180a9eaacde6d5af6f0bd9"
 
 
-def test_requirements_hash_is_unchanged_and_whisper_extras_are_not_installed():
+def test_requirements_hash_is_unchanged_and_whisper_extras_are_optional_in_installer():
     pin = json.loads((Path(__file__).resolve().parents[1] / "waerhouse" / "eche" / "pin.json").read_text(encoding="utf-8"))
     assert pin["files_sha256"]["requirements.txt"] == _REQUIREMENTS_SHA
     assert "requirements-whisper.txt" in pin["files_sha256"]
     root = Path(__file__).resolve().parents[1] / "waerhouse"
+    allowed = root / "eche" / "install.py"
     for path in root.rglob("*.py"):
+        if path == allowed:
+            continue
         assert "requirements-whisper" not in path.read_text(encoding="utf-8")
 
 
@@ -665,7 +668,9 @@ def _handle_request_owner_turn_rules():
                "messages": [{"role": "user", "content": "again"}]},
         owner_uid=UID, username="Ada", state=state, call=call, build=build,
     ))
-    assert again == relay.ALREADY and [row[0] for row in calls].count("call") == 1
+    assert again == "" and [row[0] for row in calls].count("call") == 1
+    out_r4 = json.loads((relay.outbox_dir() / "r4.json").read_text(encoding="utf-8"))
+    assert out_r4["content"] == ""
 
 
 def test_a_slow_relay_call_runs_once_and_keeps_the_first_outbox(tmp_path, monkeypatch):
@@ -1143,6 +1148,58 @@ def test_install_uses_require_hashes_and_rollback_restores_the_previous_backend(
     assert "--require-hashes" in seen["argv"] and "--no-deps" in seen["argv"] and "-r" in seen["argv"]
     with pytest.raises(eche_install.InstallError):
         eche_install.archive_url({"repo": "https://evil.example/eche", "commit": commit})
+
+
+def test_install_runs_optional_whisper_requirements_when_present_and_survives_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv("ECHE_SKIP_WHISPER", raising=False)
+    files = dict(_files())
+    files["requirements-whisper.txt"] = b"faster-whisper==1.2.1\n"
+    commit = "e" * 40
+    pin = _pin(files, commit)
+
+    def make_venv(path):
+        scripts = Path(path) / ("Scripts" if os.name == "nt" else "bin")
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / ("python.exe" if os.name == "nt" else "python")).write_bytes(b"")
+
+    pip_seen = []
+
+    def pip_ok(_py, req):
+        pip_seen.append(Path(req).name)
+
+    res = eche_install.install(
+        tmp_path, pin=pin, download=lambda _u: _zip(commit, files), pip=pip_ok,
+        pins_ok=lambda *a: "", make_venv=make_venv, audit=lambda *a, **k: None,
+    )
+    assert res["outcome"] == "ok"
+    assert pip_seen == ["requirements.txt", "requirements-whisper.txt"]
+
+    # Optional whisper failure must not fail the Eche install.
+    pip_seen2 = []
+
+    def pip_whisper_fail(_py, req):
+        name = Path(req).name
+        pip_seen2.append(name)
+        if name == "requirements-whisper.txt":
+            raise eche_install.InstallError("whisper wheel missing")
+
+    res2 = eche_install.install(
+        tmp_path / "second", pin=pin, download=lambda _u: _zip(commit, files), pip=pip_whisper_fail,
+        pins_ok=lambda *a: "", make_venv=make_venv, audit=lambda *a, **k: None,
+    )
+    assert res2["outcome"] == "ok"
+    assert pip_seen2 == ["requirements.txt", "requirements-whisper.txt"]
+
+    # ECHE_SKIP_WHISPER=1 skips the optional whisper install.
+    monkeypatch.setenv("ECHE_SKIP_WHISPER", "1")
+    pip_seen3 = []
+    res3 = eche_install.install(
+        tmp_path / "third", pin=pin, download=lambda _u: _zip(commit, files),
+        pip=lambda _py, req: pip_seen3.append(Path(req).name),
+        pins_ok=lambda *a: "", make_venv=make_venv, audit=lambda *a, **k: None,
+    )
+    assert res3["outcome"] == "ok"
+    assert pip_seen3 == ["requirements.txt"]
 
 
 def test_a_failed_reinstall_keeps_the_working_install_and_a_zip_slip_stays_inside(tmp_path):
@@ -2616,3 +2673,83 @@ def test_eche_routes_refuse_a_paired_device_and_still_work_for_the_host(tmp_path
         assert calls == ["start", "stop", ("send", "STATUS"), "install", "rollback", "settings"]
     finally:
         host.stop()
+
+
+def test_eche_relay_passes_done_tool_and_skips_silently(tmp_path):
+    from types import SimpleNamespace
+
+    relay._POSTS["dir"] = tmp_path / "bridge" / "posts"
+    try:
+        state = relay.TurnState()
+        seen_kwargs = []
+        sent_discord = []
+
+        class _Bot:
+            async def fetch_channel(self, _cid):
+                return None
+
+        def build(bot, _mem, uid, username, room_text, server_id=None, channel_id=None):
+            return "prompt"
+
+        def call(prompt, **kwargs):
+            seen_kwargs.append(kwargs)
+            return SimpleNamespace(
+                reply="",
+                quota=None,
+                tool_calls=[{"id": "tc1", "type": "function", "function": {"name": "done", "arguments": "{}"}}],
+            )
+
+        done_schema = {
+            "type": "function",
+            "function": {"name": "done", "description": "Stay silent", "parameters": {"type": "object", "properties": {}}},
+        }
+        other_schema = {
+            "type": "function",
+            "function": {"name": "shell_run", "description": "Not for Eche", "parameters": {"type": "object", "properties": {}}},
+        }
+        reply = asyncio.run(relay.handle_request(
+            _Bot(),
+            {
+                "id": "r-done",
+                "origin": "owner",
+                "run_id": "run-done",
+                "room": "Testing",
+                "tools": [other_schema, done_schema],
+                "messages": [
+                    {"role": "system", "content": "The user's latest message is addressed to Grok Bot. It is not addressed to you (Eche)."},
+                    {"role": "user", "content": "Hey grok bot check qwen"},
+                ],
+            },
+            owner_uid=UID, username="Ada", state=state, call=call, build=build,
+        ))
+        assert reply == ""
+        assert sent_discord == []
+        assert len(seen_kwargs) == 1
+        passed_tools = seen_kwargs[0]["tools"]
+        assert [t["function"]["name"] for t in passed_tools] == ["done"]
+        assert "done" in (seen_kwargs[0].get("extra_system") or "")
+        assert "Grok Bot" in (seen_kwargs[0].get("extra_system") or "")
+        out = json.loads((relay.outbox_dir() / "r-done.json").read_text(encoding="utf-8"))
+        assert out["content"] == ""
+        assert out["tool_calls"][0]["function"]["name"] == "done"
+
+        again = asyncio.run(relay.handle_request(
+            _Bot(),
+            {
+                "id": "r-done-2",
+                "origin": "owner",
+                "run_id": "run-done",
+                "room": "Testing",
+                "tools": [done_schema],
+                "messages": [{"role": "user", "content": "follow up"}],
+            },
+            owner_uid=UID, username="Ada", state=state, call=call, build=build,
+        ))
+        assert again == ""
+        assert len(seen_kwargs) == 1
+        out2 = json.loads((relay.outbox_dir() / "r-done-2.json").read_text(encoding="utf-8"))
+        assert out2["content"] == ""
+        assert "already answered" not in json.dumps(out2).lower()
+        assert out2["tool_calls"][0]["function"]["name"] == "done"
+    finally:
+        relay._POSTS["dir"] = None

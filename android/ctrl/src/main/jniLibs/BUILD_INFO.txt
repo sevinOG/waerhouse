@@ -1,0 +1,14 @@
+VULKAN=ON
+llama.cpp v1.2.0
+abi arm64-v8a
+march armv8.7-a+dotprod+i8mm
+kleidiai on
+vulkan ON
+total 237624
+-rwxr-xr-x 1 ubuntu ubuntu   1794776 Dec 26 18:40 libc++_shared.so
+-rwxr-xr-x 1 ubuntu ubuntu    338944 Dec 26 18:40 libctrl_llama.so
+-rwxr-xr-x 1 ubuntu ubuntu   6960688 Dec 26 18:40 libggml-base.so
+-rwxr-xr-x 1 ubuntu ubuntu   6150656 Dec 26 18:40 libggml-cpu.so
+-rwxr-xr-x 1 ubuntu ubuntu    528600 Dec 26 18:40 libggml.so
+-rwxr-xr-x 1 ubuntu ubuntu 174664752 Dec 26 18:40 libggml-vulkan.so
+-rwxr-xr-x 1 ubuntu ubuntu  52891456 Dec 26 18:40 libllama.so

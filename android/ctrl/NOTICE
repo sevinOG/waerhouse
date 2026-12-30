@@ -1,0 +1,13 @@
+CTRL phone control
+==================
+
+This module copies CTRL 0.1.6 from https://github.com/sevinOG/ctrl
+(branch cursor/ctrl-android-v01-be71, commit b0ba4f72f08c5ebc1c9418fdf01b3c34dd7879dc).
+
+CTRL is MIT-licensed. See LICENSE in this folder.
+
+llama.cpp (MIT, https://github.com/ggml-org/llama.cpp) is built into the APK
+for on-device inference. KleidiAI (Apache-2.0, Arm) is used by the CPU backend
+when the native build enables it. Cloud providers and the Waerhouse PC server
+remain selectable. Models are downloaded separately and are not part of this
+repository.

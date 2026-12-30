@@ -918,3 +918,72 @@ def test_operating_vision_model_uses_llamacpp_chat_when_it_has_vision(tmp_path):
     assert engine._operating_vision_model(agent, xai) == ""
     store.save_settings({"check_with_chat_model": False})
     assert engine._operating_vision_model(agent, llamacpp_vl) == ""
+
+
+def test_default_reply_all_dispatches_auto_and_bridge_agents_even_with_always_members():
+    from waerhouse.agents import agent_from_dict
+    from waerhouse.rooms import select_repliers
+
+    qwen = agent_from_dict(_agent("qwen", "Super Qwen", reply="auto"))
+    eche = agent_from_dict(_agent("eche", "Eche", reply="always"))
+    muse = agent_from_dict(_agent("muse", "Super Muse", reply="always"))
+    grok = agent_from_dict(_agent("grok", 'Grok Bot "Lead Dev"', reply="auto"))
+    quiet = agent_from_dict(_agent("quiet", "Mention Only", reply="mention"))
+
+    picked = select_repliers(
+        [qwen, eche, muse, grok, quiet],
+        "Hey grok bot can you check out why qwen isnt responding here",
+        hop=0,
+        previous_speaker_ids=set(),
+        default_reply="all",
+    )
+    assert [a.id for a in picked] == ["qwen", "eche", "muse", "grok"]
+
+
+def test_quoted_agent_name_matches_plain_and_at_mention():
+    from waerhouse.agents import agent_from_dict
+    from waerhouse.rooms import match_mentions, select_repliers
+
+    grok = agent_from_dict(_agent("grok", 'Grok Bot "Lead Dev"', reply="auto"))
+    muse = agent_from_dict(_agent("muse", "Super Muse", reply="always"))
+
+    hits, everyone = match_mentions("@Grok Bot check this", [grok, muse])
+    assert not everyone and [a.id for a in hits] == ["grok"]
+
+    hits_full, _ = match_mentions('@Grok Bot "Lead Dev" check this', [grok, muse])
+    assert [a.id for a in hits_full] == ["grok"]
+
+    picked = select_repliers(
+        [grok, muse],
+        "Hey grok bot can you check out why qwen isnt responding here",
+        hop=0,
+        previous_speaker_ids=set(),
+        default_reply="first",
+    )
+    assert [a.id for a in picked] == ["muse", "grok"]
+
+
+def test_eche_agent_not_re_invoked_on_hop1_and_can_skip_with_done(tmp_path):
+    eche = _agent("eche", "Eche", reply="always")
+    eche["provider_id"] = "eche"
+    muse = _agent("muse", "Super Muse", reply="always")
+
+    # Hop 0: both Eche and Muse answer; hop 1 must NOT re-invoke Eche for the same run_id
+    store, engine, log = _engine(
+        tmp_path / "no_repeat",
+        [Turn(text="eche reply"), Turn(text="muse reply"), Turn(text="muse hop1")],
+    )
+    room = _room(store, [eche, muse], max_hops=2, default_reply="all")
+    engine.run(room, Run(id="run1", room_id="lab"), "hello room")
+    names = _names(store)
+    assert names.count("Eche") == 1
+    assert all("already answered" not in (m.get("text") or "").lower() for m in store.list_messages("lab", limit=50))
+
+    # Hop 0: Eche calls done tool and stays silent while Muse answers
+    store2, engine2, _log2 = _engine(
+        tmp_path / "done_skip",
+        [Turn(text="", tool_calls=[ToolCall("d1", "done", {})]), Turn(text="muse answered")],
+    )
+    room2 = _room(store2, [eche, muse], max_hops=1, default_reply="all")
+    engine2.run(room2, Run(id="run2", room_id="lab"), "Hey Muse")
+    assert _names(store2) == ["Super Muse"]

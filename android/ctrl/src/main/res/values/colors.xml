@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ctrl_bg">#FF0B0D13</color>
+    <color name="ctrl_surface">#FF1B1826</color>
+    <color name="ctrl_accent">#FF8B5CF6</color>
+    <color name="ctrl_text">#FFF4F4F8</color>
+    <color name="ctrl_muted">#FF85869A</color>
+    <color name="ctrl_danger">#FFE0B0B8</color>
+    <color name="ctrl_user">#FF1B1826</color>
+    <color name="ctrl_assistant">#FF161322</color>
+</resources>

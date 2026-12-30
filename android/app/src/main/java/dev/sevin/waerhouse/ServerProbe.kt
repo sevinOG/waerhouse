@@ -15,9 +15,7 @@ enum class PageKind {
 
 data class ProbeResult(val kind: PageKind, val detail: String)
 
-fun interface PageFetcher {
-    fun get(url: String): FetchedPage?
-}
+typealias PageFetcher = (String) -> FetchedPage?
 
 data class FetchedPage(val code: Int, val contentType: String, val body: String)
 
@@ -68,12 +66,12 @@ object PageClassifier {
 
 object ServerProbe {
     fun probe(origin: String, fetcher: PageFetcher): ProbeResult {
-        val health = fetcher.get(join(origin, "/api/v1/health"))
+        val health = fetcher(join(origin, "/api/v1/health"))
             ?: return ProbeResult(PageKind.OFFLINE, "health unreachable")
         if (health.code != 200 || !HealthStatusParser.parse(health.body).ok) {
             return ProbeResult(PageKind.OFFLINE, "health ${health.code}")
         }
-        val page = fetcher.get(join(origin, "/"))
+        val page = fetcher(join(origin, "/"))
             ?: return ProbeResult(PageKind.OFFLINE, "page unreachable")
         if (page.code == 404 || PageClassifier.isPlaceholder(page.contentType, page.body)) {
             return ProbeResult(PageKind.PLACEHOLDER, "page ${page.code}")
@@ -93,8 +91,8 @@ class HttpPageFetcher(
     private val allowLocalTestHosts: Boolean,
     private val userAgent: String,
     private val timeoutMs: Int = 12_000,
-) : PageFetcher {
-    override fun get(url: String): FetchedPage? {
+) {
+    fun get(url: String): FetchedPage? {
         if (!ServerUrlPolicy.navigationAllowed(url, allowLocalTestHosts)) return null
         var current = url
         repeat(4) { _ ->

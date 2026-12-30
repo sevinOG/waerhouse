@@ -94,6 +94,46 @@ def _key_ok(line: str) -> bool:
     return re.fullmatch(r"[0-9a-f]{64}", (line or "").strip()) is not None
 
 
+_BRIDGE_KEY_DOMAIN = b"waerhouse-eche-bridge-v1"
+
+
+def _valid_bridge_url(url: str) -> str:
+    import re
+
+    raw = str(url or "").strip()
+    if not raw or not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", raw):
+        return ""
+    try:
+        port = int(raw.rsplit(":", 1)[1])
+    except ValueError:
+        return ""
+    return raw if 1 <= port <= 65535 else ""
+
+
+def _configure_waerhouse_bridge(held: str, url: str | None = None) -> bool:
+    """Pop ECHE_WAERHOUSE_BRIDGE_URL (if url not pre-popped), derive the scoped token, and configure Eche."""
+    import hashlib
+    import hmac
+    import os
+
+    raw = os.environ.pop("ECHE_WAERHOUSE_BRIDGE_URL", "") if url is None else url
+    valid_url = _valid_bridge_url(raw)
+    if not valid_url or not _key_ok(held):
+        return False
+    bridge_token = hmac.new(
+        held.encode("ascii"),
+        _BRIDGE_KEY_DOMAIN,
+        hashlib.sha256,
+    ).hexdigest()
+    try:
+        import core.waerhouse_bridge as waerhouse_bridge
+
+        waerhouse_bridge.configure(base_url=valid_url, token=bridge_token)
+        return True
+    except ImportError:
+        return False
+
+
 def owner_tier_file() -> str:
     """Absolute path of <backend>/waerhouse_runtime.json. The launcher sits in the backend folder."""
     import os
@@ -128,6 +168,8 @@ def main() -> None:
     held = (key or "").strip()
     if not _key_ok(key or ""):
         _fatal("relay key rejected")
+    # Pop the loopback bridge URL before any child process or config loader can inherit it.
+    bridge_url = os.environ.pop("ECHE_WAERHOUSE_BRIDGE_URL", "")
     # Before core is imported. A scheduled task often has no USERNAME, and the
     # child environment does not copy it. Eche's audit calls getpass.getuser().
     _ensure_account_name()
@@ -194,6 +236,7 @@ def main() -> None:
 
     bot_mod.HOME_SERVER_ID = int(home_id)
     enable()
+    _configure_waerhouse_bridge(held, url=bridge_url)
 
     class WaerhouseEche(Eche):
         owner_tier_source = owner_file

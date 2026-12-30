@@ -45,6 +45,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
+import dev.sevin.ctrl.CtrlApp
+import dev.sevin.ctrl.inference.FallbackMode
+import dev.sevin.ctrl.inference.FallbackSwitcher
+import dev.sevin.ctrl.inference.ServerHealth
+import dev.sevin.ctrl.ui.LocalChatActivity
+import dev.sevin.ctrl.ui.LocalModelActivity
+import dev.sevin.ctrl.HostBridge
+import dev.sevin.ctrl.phone.PhoneApi
+import dev.sevin.ctrl.phone.PhoneToolPoller
+import dev.sevin.ctrl.service.CtrlForegroundService
+import dev.sevin.ctrl.ui.SettingsActivity
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.Executors
@@ -63,6 +74,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusChangeServer: MaterialButton
     private lateinit var serverUrl: TextInputEditText
     private lateinit var testStatus: TextView
+    private lateinit var statusSettings: MaterialButton
+    private lateinit var localChip: MaterialButton
 
     private val io = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -129,6 +142,12 @@ class MainActivity : AppCompatActivity() {
         hideStatusBar()
         configureWebView()
         wireClicks()
+        if (!CtrlApp.installed) CtrlApp.install(this)
+        if (CtrlApp.instance.runtime.settings.chatHeadVisible &&
+            android.provider.Settings.canDrawOverlays(this)
+        ) {
+            CtrlForegroundService.start(this, CtrlForegroundService.ACTION_SHOW_HEAD)
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 handleBack()
@@ -159,6 +178,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         webView.onPause()
+        if (CtrlApp.installed) {
+            CtrlApp.instance.runtime.overlay.setSuppressedByMainActivity(false)
+        }
         super.onPause()
     }
 
@@ -168,6 +190,10 @@ class MainActivity : AppCompatActivity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         hideStatusBar()
         webView.onResume()
+        refreshLocalChip()
+        if (CtrlApp.installed) {
+            CtrlApp.instance.runtime.overlay.setSuppressedByMainActivity(true)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -282,11 +308,17 @@ class MainActivity : AppCompatActivity() {
         statusChangeServer = findViewById(R.id.status_change_server)
         serverUrl = findViewById(R.id.server_url)
         testStatus = findViewById(R.id.test_status)
+        statusSettings = findViewById(R.id.status_settings)
+        localChip = findViewById(R.id.local_chip)
     }
 
     private fun wireClicks() {
         findViewById<MaterialButton>(R.id.test_connection).setOnClickListener { testConnection() }
         findViewById<MaterialButton>(R.id.save_open).setOnClickListener { saveAndOpen() }
+        findViewById<MaterialButton>(R.id.settings).setOnClickListener { openSettings() }
+        findViewById<MaterialButton>(R.id.local_model).setOnClickListener { openLocalModel() }
+        localChip.setOnClickListener { openLocalChat() }
+        statusSettings.setOnClickListener { openSettings() }
         statusRetry.setOnClickListener {
             val origin = store.get() ?: normalizedField() ?: return@setOnClickListener
             beginOpen(origin)
@@ -325,6 +357,7 @@ class MainActivity : AppCompatActivity() {
             "0"
         }
         settings.userAgentString = settings.userAgentString + " WaerhouseAndroid/" + version
+        webView.addJavascriptInterface(ShellBridge(), "WaerhouseShell")
 
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
@@ -373,6 +406,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (!pageFailed && screen == Screen.WEB) {
                     webLoadedOnce = true
+                    capturePairingToken()
+                    noteOpenChat()
+                    PhoneToolPoller.start()
                 }
             }
 
@@ -492,7 +528,8 @@ class MainActivity : AppCompatActivity() {
             showActions = false,
         )
         io.execute {
-            val result = ServerProbe.probe(origin, HttpPageFetcher(allowLocalTestHosts, userAgent()))
+            val fetcher = HttpPageFetcher(allowLocalTestHosts, userAgent())
+            val result = ServerProbe.probe(origin) { url -> fetcher.get(url) }
             runOnUiThread {
                 if (gen != generation || isDestroyed) return@runOnUiThread
                 when (result.kind) {
@@ -529,6 +566,7 @@ class MainActivity : AppCompatActivity() {
         setupGroup.visibility = View.GONE
         statusGroup.visibility = View.GONE
         webView.visibility = View.VISIBLE
+        capturePairingToken()
     }
 
     private fun showSetup(prefill: String) {
@@ -556,6 +594,7 @@ class MainActivity : AppCompatActivity() {
         statusProgress.visibility = if (showActions) View.GONE else View.VISIBLE
         statusRetry.visibility = if (showActions) View.VISIBLE else View.GONE
         statusChangeServer.visibility = if (showActions) View.VISIBLE else View.GONE
+        statusSettings.visibility = if (showActions) View.VISIBLE else View.GONE
     }
 
     private fun handleBack() {
@@ -607,6 +646,89 @@ class MainActivity : AppCompatActivity() {
 
     private fun userAgent(): String {
         return "WaerhouseAndroid"
+    }
+
+    private fun openLocalModel() {
+        if (!CtrlApp.installed) CtrlApp.install(this)
+        startActivity(Intent(this, LocalModelActivity::class.java))
+    }
+
+    private fun openLocalChat() {
+        if (!CtrlApp.installed) CtrlApp.install(this)
+        startActivity(Intent(this, LocalChatActivity::class.java))
+    }
+
+    private fun refreshLocalChip() {
+        if (!this::localChip.isInitialized) return
+        if (!CtrlApp.installed) CtrlApp.install(this)
+        val origin = store.get()
+        io.execute {
+            val settings = CtrlApp.instance.runtime.settings
+            val reachable = origin != null && ServerHealth.reachable(origin)
+            val localReady = CtrlApp.instance.runtime.engines.localReady(settings)
+            val decision = FallbackSwitcher.decide(
+                selected = settings.selectedProvider,
+                mode = settings.fallbackMode,
+                serverReachable = reachable,
+                localReady = localReady,
+            )
+            val show = decision.usingLocal && settings.fallbackMode != FallbackMode.NEVER
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                localChip.visibility = if (show && screen != Screen.SETUP) View.VISIBLE else View.GONE
+            }
+        }
+    }
+
+    private fun openSettings() {
+        capturePairingToken()
+        if (!CtrlApp.installed) CtrlApp.install(this)
+        startActivity(Intent(this, SettingsActivity::class.java))
+    }
+
+    internal fun openPhoneSettingsForTest() = openSettings()
+
+    private inner class ShellBridge {
+        @android.webkit.JavascriptInterface
+        fun openSettings() {
+            runOnUiThread { this@MainActivity.openSettings() }
+        }
+    }
+
+    private fun noteOpenChat() {
+        if (!this::webView.isInitialized) return
+        webView.evaluateJavascript("(function(){return location.hash||'';})()") { raw ->
+            val hash = raw?.trim()?.removePrefix("\"")?.removeSuffix("\"").orEmpty()
+            val chatId = hash.substringAfter("#/chat/", "").substringBefore("/").substringBefore("?")
+            if (chatId.isBlank()) return@evaluateJavascript
+            HostBridge.currentChatId = chatId
+            io.execute {
+                val chats = PhoneApi.chats()
+                for (i in 0 until chats.length()) {
+                    val chat = chats.optJSONObject(i) ?: continue
+                    if (chat.optString("id") != chatId) continue
+                    val ids = chat.optJSONArray("agent_ids") ?: continue
+                    if (ids.length() > 0) HostBridge.currentAgentId = ids.optString(0)
+                }
+            }
+        }
+    }
+
+    private fun capturePairingToken() {
+        if (!this::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "(function(){try{return localStorage.getItem('waerhouse.token')||'';}catch(e){return '';}})()",
+        ) { raw ->
+            val token = raw
+                ?.trim()
+                ?.removePrefix("\"")
+                ?.removeSuffix("\"")
+                ?.replace("\\\"", "")
+                .orEmpty()
+            if (token.isNotBlank() && token != "null") {
+                store.saveToken(token)
+            }
+        }
     }
 
     private fun armPageTimeout() {

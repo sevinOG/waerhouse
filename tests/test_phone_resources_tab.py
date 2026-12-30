@@ -29,7 +29,7 @@ def test_resources_tab_is_wired_into_the_phone_shell():
     assert ".res-gauge" in css and ".res-queue" in css and ".res-usage-bar" in css
     assert "#8fd4a8" in css and "#f5c97a" in css and "#ff5866" in css
     assert "/js/resources.js" in sw
-    assert 'const CACHE = "waerhouse-shell-v18"' in sw  # bumped for Eche reasoning toggle
+    assert 'const CACHE = "waerhouse-shell-v19"' in sw  # bumped for @mention autocomplete
 
 
 def test_resources_tab_does_not_live_in_the_desktop_status_bar():

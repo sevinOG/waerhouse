@@ -125,7 +125,6 @@ window look from [sevinOG/interface](https://github.com/sevinOG/interface)
 
 ## Icons
 
-The desktop icon `waerhouse/assets/icon.png` is drawn by
-`waerhouse/assets/make_icon.py`, and the phone icons in `mobile_web/icons/` are
-drawn by `mobile_web/dev/make_icons.py`. Both are part of Waerhouse and covered
-by its MIT license.
+The desktop icon `waerhouse/assets/icon.png` and the phone icons in
+`mobile_web/icons/` are rendered from `waerhouse/assets/logo.svg`. They are part
+of Waerhouse and covered by its MIT license.

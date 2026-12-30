@@ -695,7 +695,7 @@ async def handle_request(bot, request: dict, *, owner_uid: str, username: str, s
             text = await _compose_reply(
                 bot, request, owner_uid=owner_uid, username=username, state=state, call=call, build=build,
             )
-            if str((request or {}).get("origin") or "") == "owner":
+            if text and str((request or {}).get("origin") or "") == "owner":
                 await send_discord_reply(bot, request, text)
             return text
         finally:
@@ -712,6 +712,88 @@ async def handle_request(bot, request: dict, *, owner_uid: str, username: str, s
                         await notice.clear()
 
 
+def _done_tools(request: dict) -> list[dict] | None:
+    """Only the Waerhouse `done` skip tool passes through to Eche's room turn."""
+    raw = (request or {}).get("tools")
+    if not isinstance(raw, list):
+        return None
+    picked = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+        name = str(fn.get("name") or item.get("name") or "").strip()
+        if name == "done":
+            picked.append(item)
+            break
+    return picked or None
+
+
+def _routing_note(request: dict, has_done: bool) -> str | None:
+    """Carry Waerhouse's routing/skip hint into Eche's turn when `done` is offered."""
+    if not has_done:
+        return None
+    hints = []
+    for msg in (request or {}).get("messages") or []:
+        if not isinstance(msg, dict) or str(msg.get("role") or "") != "system":
+            continue
+        for line in _content(msg).splitlines():
+            clean = line.strip()
+            if clean.startswith((
+                "The user's latest message is addressed to ",
+                "The latest message is from another agent",
+            )):
+                hints.append(clean)
+    base = (
+        "You are replying in a multi-agent Waerhouse room and have the `done` tool. "
+        "If the message is addressed to another agent or does not need a reply from you, "
+        "call `done` with {} to stay silent instead of posting a reply."
+    )
+    if hints:
+        return base + "\n" + "\n".join(hints)
+    return base
+
+
+def _turn_called_done(turn) -> bool:
+    for tc in getattr(turn, "tool_calls", None) or []:
+        if isinstance(tc, dict):
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            name = str(fn.get("name") or tc.get("name") or "").strip()
+        else:
+            name = str(getattr(tc, "name", "") or "").strip()
+        if name == "done":
+            return True
+    return False
+
+
+def _finish_silent(request: dict, *, use_done: bool = False) -> str:
+    """Write a silent outbox reply (never a visible chat/status line)."""
+    rid = str((request or {}).get("id") or "")
+    if not rid:
+        return ""
+    path = outbox_dir() / f"{rid}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        return ""
+    payload: dict = {"role": "assistant", "content": ""}
+    if use_done or _done_tools(request):
+        payload["tool_calls"] = [{
+            "id": "done_1",
+            "type": "function",
+            "function": {"name": "done", "arguments": "{}"},
+        }]
+    tmp = path.with_name(f"{rid}.json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    return ""
+
+
 async def _compose_reply(bot, request: dict, *, owner_uid: str, username: str, state: TurnState, call=None, build=None) -> str:
     """One inbox request. Returns the outbox text. Does not call the model for a refusal, a repeat, or only fences."""
     origin = str((request or {}).get("origin") or "")
@@ -722,10 +804,12 @@ async def _compose_reply(bot, request: dict, *, owner_uid: str, username: str, s
         return _finish(request, NOTHING_NEW)
     run_id = str((request or {}).get("run_id") or "")
     if run_id and run_id in state.answered:
-        return _finish(request, ALREADY)
+        return _finish_silent(request)
     room = str((request or {}).get("room") or "room")
     room_text = compose_room_text(room, owner_text, others)
     _bind_reply_audit(owner_uid, room)
+    done_tools = _done_tools(request)
+    extra_sys = _routing_note(request, bool(done_tools))
     if build is None or call is None:
         import core.builder as builder
         import core.client as client
@@ -739,16 +823,22 @@ async def _compose_reply(bot, request: dict, *, owner_uid: str, username: str, s
             prompt,
             user_id=owner_uid,
             max_completion_tokens=tokens,
-            tools=None,
+            tools=done_tools,
+            extra_system=extra_sys,
             job="plain",
         ))
     else:
         prompt = await _awaited(build(bot, None, owner_uid, username, room_text, server_id=None, channel_id=None))
-        turn = await _awaited(call(prompt, user_id=owner_uid, max_completion_tokens=256, tools=None, job="plain"))
+        kwargs = {"user_id": owner_uid, "max_completion_tokens": 256, "tools": done_tools, "job": "plain"}
+        if extra_sys is not None:
+            kwargs["extra_system"] = extra_sys
+        turn = await _awaited(call(prompt, **kwargs))
     if run_id:
         state.answered.add(run_id)
     if getattr(turn, "quota", None):
         return _finish(request, RATE)
+    if done_tools and _turn_called_done(turn):
+        return _finish_silent(request, use_done=True)
     return _finish(request, str(getattr(turn, "reply", "") or ""))
 
 

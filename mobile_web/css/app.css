@@ -615,6 +615,7 @@ img.attach-img[data-pending] {
 .msg.user .caret { background: var(--bright); }
 
 .composer {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -689,7 +690,7 @@ img.attach-img[data-pending] {
 }
 
 .composer textarea {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   width: auto;
   max-width: 100%;
@@ -706,6 +707,83 @@ img.attach-img[data-pending] {
 }
 
 .composer textarea:focus { outline: none; border-color: var(--accent); }
+
+.mention-btn {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--accent-soft, var(--accent));
+}
+
+.mention-popup {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 6px);
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--elev);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  z-index: 40;
+}
+
+.mention-popup[hidden] { display: none; }
+
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mention-item:hover,
+.mention-item.active {
+  background: rgba(139, 92, 246, 0.22);
+  color: var(--bright, var(--text));
+}
+
+.mention-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(139, 92, 246, 0.28);
+  color: var(--accent-soft, var(--accent));
+  font-size: 12px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.mention-name {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-hint {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  flex: 0 0 auto;
+}
 
 .send {
   width: var(--tap);
@@ -1721,10 +1799,12 @@ body { background: var(--bg); }
   display: flex;
   align-items: center;
   gap: 12px;
+  width: 100%;
   min-height: 68px;
   padding: 10px 14px;
   border: 1px solid var(--card-border);
   color: var(--text);
+  text-align: left;
   text-decoration: none;
 }
 .more-icon { display: inline-flex; color: var(--accent-soft); }

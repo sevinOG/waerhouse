@@ -49,7 +49,12 @@ HOSTED_XAI_ENV = "ECHE_HOSTED_XAI_KEY"
 HOSTED_NO_KEY = "none"
 
 
-def _child_env(data: Path, pointer: Path, xai_key: str | None = None) -> dict:
+def _child_env(
+    data: Path,
+    pointer: Path,
+    xai_key: str | None = None,
+    bridge_url: str | None = None,
+) -> dict:
     """The ECHE_* launch variables, plus the Windows essentials. No token, key, or secret.
 
     One exception, only when the host passes xai_key (a string): ECHE_HOSTED_XAI_KEY carries the xAI provider key,
@@ -91,6 +96,14 @@ def _child_env(data: Path, pointer: Path, xai_key: str | None = None) -> dict:
         env[HOSTED_XAI_ENV] = HOSTED_NO_KEY if not cleaned or is_masked_placeholder(cleaned) else cleaned
         eche.append(HOSTED_XAI_ENV)
         wanted.append(HOSTED_XAI_ENV)
+    if bridge_url is not None:
+        from waerhouse.eche.bridge_api import BRIDGE_URL_ENV, validate_bridge_url
+
+        valid_bridge = validate_bridge_url(bridge_url)
+        if valid_bridge:
+            env[BRIDGE_URL_ENV] = valid_bridge
+            eche.append(BRIDGE_URL_ENV)
+            wanted.append(BRIDGE_URL_ENV)
     if sorted(eche) != sorted(wanted):
         raise RuntimeError("the child environment is wrong")
     try:
@@ -106,10 +119,12 @@ def _child_env(data: Path, pointer: Path, xai_key: str | None = None) -> dict:
 
 
 class EcheProcess:
-    def __init__(self, home: Path, *, popen=None, job_factory=None, lock_factory=None, xai_key=None):
+    def __init__(self, home: Path, *, popen=None, job_factory=None, lock_factory=None, xai_key=None, bridge_url=None):
         self.home = Path(home)
         # A callable returning the xAI provider key, or None for a launch that hands Eche no key information.
         self._xai_key = xai_key
+        # A callable (or string) returning the loopback Host base URL for the Eche channel bridge.
+        self._bridge_url = bridge_url
         self._popen = popen or subprocess.Popen
         self._job_factory = job_factory or KillOnCloseJob
         self._lock_factory = lock_factory or DataLock
@@ -157,6 +172,16 @@ class EcheProcess:
         with self._feed_lock:
             return self._feed_epoch, self._feed_seq, list(self._feed)
 
+    def _resolved_bridge_url(self) -> str | None:
+        raw = self._bridge_url
+        if raw is None:
+            return None
+        try:
+            value = raw() if callable(raw) else raw
+        except Exception:
+            return None
+        return str(value) if value else None
+
     def _hosted_xai_key(self) -> str | None:
         """The key to hand over: the provider key, "" when there is none, None when no source is wired.
         A failed lookup is "" (Eche then has no xAI key and its checker fails closed), never an old key."""
@@ -190,7 +215,7 @@ class EcheProcess:
         if len(key) != 64 or any(ch not in "0123456789abcdef" for ch in key):
             lock.release()
             raise RuntimeError("could not make a relay key")
-        env = _child_env(data, pointer, self._hosted_xai_key())
+        env = _child_env(data, pointer, self._hosted_xai_key(), bridge_url=self._resolved_bridge_url())
         argv = [str(python), "-u", "-m", "waerhouse_eche_launcher"]
         try:
             proc = self._popen(

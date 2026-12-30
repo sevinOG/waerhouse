@@ -70,7 +70,7 @@ if [[ "$CODE" -ne 0 ]]; then
 fi
 
 missing=0
-for name in 01-first-run.png 02-error.png 03-loaded.png; do
+for name in 01-first-run.png 02-error.png 03-loaded.png 04-phone-control.png 05-local-model.png; do
   if ! find android/screenshots -name "$name" | grep -q .; then
     echo "missing screenshot $name" >&2
     missing=1

@@ -24,6 +24,7 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
     const headers = { Accept: "application/json" };
     const token = auth ? getToken() : "";
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (/WaerhouseAndroid\//.test(navigator.userAgent || "")) headers["X-Waerhouse-Phone"] = "1";
     let payload;
     if (form) {
       payload = body;

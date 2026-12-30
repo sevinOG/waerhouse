@@ -53,6 +53,13 @@ class ShellScreenshotTest {
             SystemClock.sleep(400)
             shot(context, "01-first-run")
 
+            onView(withId(R.id.local_model)).perform(click())
+            waitFor(withText("Local model"))
+            SystemClock.sleep(400)
+            shot(context, "05-local-model")
+            instrumentation.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            waitFor(withText(R.string.test_connection))
+
             onView(withId(R.id.server_url)).perform(replaceText("http://127.0.0.1:1"), closeSoftKeyboard())
             onView(withId(R.id.save_open)).perform(click())
             waitFor(withText(R.string.error_title))
@@ -68,6 +75,11 @@ class ShellScreenshotTest {
             waitForWebReady(activity)
             SystemClock.sleep(600)
             shot(context, "03-loaded")
+
+            instrumentation.runOnMainSync { activity.openPhoneSettingsForTest() }
+            waitFor(withText("Chat head"))
+            SystemClock.sleep(400)
+            shot(context, "04-settings")
         } catch (error: Throwable) {
             try {
                 shot(context, "failure")
