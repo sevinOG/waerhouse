@@ -27,6 +27,7 @@ def _module_syntax_ok(path: Path) -> subprocess.CompletedProcess:
         input=path.read_text(encoding="utf-8"),
         capture_output=True,
         text=True,
+        encoding="utf-8",  # Windows pipes default to cp1252, which cannot carry the arrows in the sources
         timeout=30,
     )
 
