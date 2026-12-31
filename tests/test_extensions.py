@@ -211,3 +211,200 @@ def test_desktop_main_window_mounts_extension_tab(qtbot, tmp_path):
         assert win2._tab_key() == "sample"
     finally:
         host.stop()
+
+
+def test_manifest_tool_proxy_schemas_and_chat_attachments_end_to_end(tmp_path, monkeypatch):
+    """Regression: legacy extension.json without schemas must still expose full parameter schemas
+    and forward arguments + room chat attachments end-to-end through the extension proxy."""
+    import threading
+    from waerhouse.store import Store
+
+    monkeypatch.delenv("WAERHOUSE_DISABLE_EXTENSIONS", raising=False)
+    wh_home = tmp_path / "wh_home"
+    monkeypatch.setenv("WAERHOUSE_HOME", str(wh_home))
+
+    received: list[tuple[str, dict]] = []
+    remote_schemas = [
+        {
+            "name": "media_list",
+            "description": "List media items and chat clips.",
+            "parameters": {"type": "object", "properties": {"kind": {"type": "string"}}},
+        },
+        {
+            "name": "media_probe",
+            "description": "Probe a media item.",
+            "parameters": {
+                "type": "object",
+                "properties": {"media_id": {"type": "string"}},
+                "required": ["media_id"],
+            },
+        },
+        {
+            "name": "video_edit",
+            "description": "Edit or combine videos.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "inputs": {"type": "array", "items": {"type": "string"}},
+                    "ops": {"type": "array", "items": {"type": "object"}},
+                    "output_name": {"type": "string"},
+                },
+                "required": ["inputs", "ops"],
+            },
+        },
+    ]
+
+    ready = threading.Event()
+    holder: dict[str, object] = {}
+
+    def _serve():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        async def _start():
+            app = web.Application()
+
+            async def _list_tools(_req):
+                return web.json_response({"tools": remote_schemas})
+
+            async def _run_tool(req):
+                name = req.match_info["name"]
+                body = await req.json()
+                received.append((name, body))
+                if name == "media_list":
+                    clips = body.get("room_media") or []
+                    return web.json_response({"ran": True, "status": "ok", "text": json.dumps({"library": clips})})
+                if name == "media_probe":
+                    mid = (body.get("arguments") or {}).get("media_id", "")
+                    if not mid:
+                        return web.json_response({"ran": False, "status": "error", "text": "media reference is empty"})
+                    return web.json_response({"ran": True, "status": "ok", "text": json.dumps({"media_id": mid, "width": 320})})
+                if name == "video_edit":
+                    args = body.get("arguments") or {}
+                    inputs = args.get("inputs") or []
+                    ops = args.get("ops") or []
+                    if not inputs or not ops:
+                        return web.json_response({"ran": False, "status": "error", "text": "missing inputs or ops"})
+                    room_ids = {m["id"] for m in (body.get("room_media") or [])}
+                    assert set(inputs).issubset(room_ids)
+                    return web.json_response({"ran": True, "status": "ok", "text": json.dumps({"job_id": "job_test", "status": "queued"})})
+                return web.json_response({"ran": False, "status": "error", "text": "unknown"})
+
+            app.router.add_get("/api/v1/media-lib/tools", _list_tools)
+            app.router.add_post("/api/v1/media-lib/tools/{name}", _run_tool)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            holder["runner"] = runner
+            holder["port"] = site._server.sockets[0].getsockname()[1]
+
+        loop.run_until_complete(_start())
+        holder["loop"] = loop
+        ready.set()
+        try:
+            loop.run_forever()
+        finally:
+            loop.run_until_complete(holder["runner"].cleanup())
+            loop.close()
+
+    t = threading.Thread(target=_serve, daemon=True)
+    t.start()
+    assert ready.wait(timeout=5.0)
+    port = int(holder["port"])
+
+    try:
+        # Write a legacy extension.json WITHOUT "schemas" (matching existing PC installs)
+        ext_dir = wh_home / "extensions" / "media"
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        (ext_dir / "extension.json").write_text(
+            json.dumps({
+                "id": "media",
+                "label": "Media",
+                "base_url": f"http://127.0.0.1:{port}",
+                "api_prefix": "/api/v1/media-lib",
+                "tool_proxy": {
+                    "permission": "allow_video_edit",
+                    "endpoint": "/api/v1/media-lib/tools/{name}",
+                    "names": ["media_list", "media_probe", "video_edit"],
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        reg = extensions.ExtensionRegistry()
+        reg.discover(include_entry_points=False)
+        specs = {s["function"]["name"]: s["function"] for s in tool_registry.specs_for(["media_list", "media_probe", "video_edit"])}
+        assert "media_id" in specs["media_probe"]["parameters"]["properties"]
+        assert "inputs" in specs["video_edit"]["parameters"]["properties"]
+        assert "ops" in specs["video_edit"]["parameters"]["properties"]
+
+        # Create a real Store with two extensionless chat video attachments in a room
+        store = Store(wh_home)
+        room_id = "room_main"
+        mid1 = store.save_media(b"fake-mp4-1", "video/mp4", name="clip1.mp4")
+        mid2 = store.save_media(b"fake-mp4-2", "video/mp4", name="clip2.mp4")
+        store.append_message({"id": "m1", "room_id": room_id, "role": "user", "speaker_name": "Owner", "text": "", "media_id": mid1})
+        store.append_message({"id": "m2", "room_id": room_id, "role": "user", "speaker_name": "Owner", "text": "", "media_id": mid2})
+
+        ctx = {"allow_video_edit": True, "room_id": room_id, "store": store}
+
+        r_list = tool_registry.execute("media_list", {}, ctx)
+        assert r_list.ran is True
+        listed_ids = [it["id"] for it in json.loads(r_list.text)["library"]]
+        assert listed_ids == [mid1, mid2]
+
+        r_probe = tool_registry.execute("media_probe", {"media_id": mid1}, ctx)
+        assert r_probe.ran is True
+        assert json.loads(r_probe.text)["media_id"] == mid1
+
+        r_edit = tool_registry.execute(
+            "video_edit",
+            {"inputs": [mid1, mid2], "ops": [{"op": "concat", "transition": "cut"}], "output_name": "combined.mp4"},
+            ctx,
+        )
+        assert r_edit.ran is True
+        assert json.loads(r_edit.text)["job_id"] == "job_test"
+
+        # Verify the proxy actually delivered non-empty arguments and room_media paths
+        edit_payload = [body for name, body in received if name == "video_edit"][0]
+        assert edit_payload["arguments"]["inputs"] == [mid1, mid2]
+        assert edit_payload["arguments"]["ops"] == [{"op": "concat", "transition": "cut"}]
+        assert {m["id"] for m in edit_payload["room_media"]} == {mid1, mid2}
+        assert all(Path(m["path"]).is_file() for m in edit_payload["room_media"])
+    finally:
+        loop = holder["loop"]
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=3.0)
+
+
+def test_media_manifest_offline_fallback_schemas(tmp_path, monkeypatch):
+    """Even when the Media server is offline during discovery, a legacy extension.json without
+    schemas still registers non-empty parameter schemas from KNOWN_STANDALONE_APPS."""
+    monkeypatch.delenv("WAERHOUSE_DISABLE_EXTENSIONS", raising=False)
+    wh_home = tmp_path / "wh_offline"
+    monkeypatch.setenv("WAERHOUSE_HOME", str(wh_home))
+    ext_dir = wh_home / "extensions" / "media"
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    (ext_dir / "extension.json").write_text(
+        json.dumps({
+            "id": "media",
+            "label": "Media",
+            "base_url": "http://127.0.0.1:1",
+            "api_prefix": "/api/v1/media-lib",
+            "tool_proxy": {
+                "permission": "allow_video_edit",
+                "endpoint": "/api/v1/media-lib/tools/{name}",
+                "names": ["media_list", "media_probe", "video_edit"],
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    reg = extensions.ExtensionRegistry()
+    reg.discover(include_entry_points=False)
+    specs = {s["function"]["name"]: s["function"] for s in tool_registry.specs_for(["media_list", "media_probe", "video_edit"])}
+    assert "kind" in specs["media_list"]["parameters"]["properties"]
+    assert "media_id" in specs["media_probe"]["parameters"]["properties"]
+    assert "inputs" in specs["video_edit"]["parameters"]["properties"]
+    assert "ops" in specs["video_edit"]["parameters"]["properties"]

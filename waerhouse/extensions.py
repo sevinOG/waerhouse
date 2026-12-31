@@ -109,7 +109,121 @@ class Extension:
 
 
 
-def _make_manifest_proxy_tools(base_url: str, tool_proxy: Any) -> tuple[Any, ...]:
+def _collect_room_media(context: dict, arguments: dict | None = None) -> list[dict[str, Any]]:
+    """Collect chat media metadata + local file paths from a Waerhouse tool context."""
+    store = context.get("store")
+    if store is None or not hasattr(store, "home"):
+        return []
+    room_id = str(context.get("room_id") or "").strip()
+    media_dir = Path(store.home) / "media"
+    if not media_dir.is_dir():
+        return []
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(media_id: str, extra: dict[str, Any] | None = None) -> None:
+        mid = str(media_id or "").strip()
+        if not mid or mid in seen:
+            return
+        blob = media_dir / mid
+        if not blob.is_file():
+            return
+        meta: dict[str, Any] = {}
+        meta_path = media_dir / f"{mid}.json"
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta = loaded
+            except Exception:
+                pass
+        mime = str((extra or {}).get("mime") or meta.get("mime") or "application/octet-stream")
+        kind = str((extra or {}).get("kind") or "")
+        if not kind or (kind == "image" and mime.startswith("audio")):
+            if mime.startswith("video"):
+                kind = "video"
+            elif mime.startswith("audio"):
+                kind = "audio"
+            else:
+                kind = "image"
+        try:
+            size_bytes = int(meta.get("size") or blob.stat().st_size)
+        except OSError:
+            size_bytes = 0
+        seen.add(mid)
+        out.append({
+            "id": mid,
+            "name": str(meta.get("name") or mid),
+            "kind": kind,
+            "mime": mime,
+            "path": str(blob.resolve()),
+            "size_bytes": size_bytes,
+            "speaker_name": str((extra or {}).get("speaker_name") or ""),
+            "ts": str((extra or {}).get("ts") or ""),
+            "role": str((extra or {}).get("role") or ""),
+            "source": "chat",
+        })
+
+    if room_id and hasattr(store, "room_media"):
+        try:
+            for item in store.room_media(room_id) or ():
+                if isinstance(item, dict):
+                    _add(str(item.get("id") or ""), item)
+        except Exception:
+            pass
+
+    if isinstance(arguments, dict):
+        refs: list[str] = []
+        for k in ("media_id", "music_id"):
+            if arguments.get(k):
+                refs.append(str(arguments[k]))
+        for k in ("inputs", "clips"):
+            vals = arguments.get(k)
+            if isinstance(vals, list):
+                refs.extend(str(v) for v in vals if v)
+        for ref in refs:
+            if "/" not in ref and "\\" not in ref:
+                _add(ref)
+
+    return out
+
+
+def _fetch_remote_tool_schemas(
+    base_url: str,
+    tool_proxy: dict[str, Any],
+    *,
+    timeout_s: float = 2.0,
+) -> dict[str, dict[str, Any]]:
+    """Best-effort fetch of tool schemas from a standalone extension's tools endpoint."""
+    import urllib.error
+    import urllib.request
+
+    schemas_ep = str(tool_proxy.get("schemas_endpoint") or "").strip()
+    if not schemas_ep:
+        ep_tpl = str(tool_proxy.get("endpoint") or "").strip()
+        if "/{name}" in ep_tpl:
+            schemas_ep = ep_tpl.split("/{name}", 1)[0]
+    if not schemas_ep:
+        return {}
+    url = base_url.rstrip("/") + "/" + schemas_ep.lstrip("/")
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return {}
+    raw_list = body.get("tools") if isinstance(body, dict) else (body if isinstance(body, list) else [])
+    if not isinstance(raw_list, list):
+        return {}
+    return {
+        str(s.get("name")): s
+        for s in raw_list
+        if isinstance(s, dict) and s.get("name")
+    }
+
+
+def _make_manifest_proxy_tools(base_url: str, tool_proxy: Any, *, ext_id: str = "") -> tuple[Any, ...]:
     """Build waerhouse.tools.registry.Tool proxies declared in an extension.json tool_proxy block."""
     if not isinstance(tool_proxy, dict) or not base_url:
         return ()
@@ -118,11 +232,23 @@ def _make_manifest_proxy_tools(base_url: str, tool_proxy: Any) -> tuple[Any, ...
         return ()
     endpoint_tpl = str(tool_proxy.get("endpoint") or "/api/v1/tools/{name}")
     permission = str(tool_proxy.get("permission") or "").strip()
-    schemas = {
+    schemas: dict[str, dict[str, Any]] = {
         str(s.get("name")): s
         for s in (tool_proxy.get("schemas") or [])
         if isinstance(s, dict) and s.get("name")
     }
+    if any(n not in schemas for n in names):
+        remote_schemas = _fetch_remote_tool_schemas(base_url, tool_proxy)
+        for k, v in remote_schemas.items():
+            schemas.setdefault(k, v)
+    if ext_id and any(n not in schemas for n in names):
+        try:
+            from waerhouse.standalone_installer import known_tool_schemas
+
+            for k, v in known_tool_schemas(ext_id).items():
+                schemas.setdefault(k, v)
+        except Exception:
+            pass
     try:
         from waerhouse.tools.registry import Tool, ToolResult
     except Exception:
@@ -143,10 +269,15 @@ def _make_manifest_proxy_tools(base_url: str, tool_proxy: Any) -> tuple[Any, ...
                     status="not_allowed",
                     notice=f"this agent does not have permission for {tool_name}",
                 )
-            payload = json.dumps({
-                "arguments": dict(arguments or {}),
+            args_dict = dict(arguments or {})
+            payload_obj: dict[str, Any] = {
+                "arguments": args_dict,
                 "room_id": str(context.get("room_id") or ""),
-            }).encode("utf-8")
+            }
+            room_media = _collect_room_media(context, args_dict)
+            if room_media:
+                payload_obj["room_media"] = room_media
+            payload = json.dumps(payload_obj).encode("utf-8")
             url = root_url + endpoint_tpl.format(name=tool_name)
             req = urllib.request.Request(
                 url,
@@ -207,7 +338,7 @@ def extension_from_manifest(data: dict[str, Any], *, base_dir: Path | None = Non
         mobile_module=str(data.get("mobile_module") or ""),
         mobile_css=str(data.get("mobile_css") or ""),
         mobile_dir=mobile_dir,
-        tools=_make_manifest_proxy_tools(str(data.get("base_url") or "").strip().rstrip("/"), data.get("tool_proxy")),
+        tools=_make_manifest_proxy_tools(str(data.get("base_url") or "").strip().rstrip("/"), data.get("tool_proxy"), ext_id=str(data.get("id") or "").strip().lower()),
         nav_order=int(data.get("nav_order") if data.get("nav_order") is not None else 50),
         description=str(data.get("description") or ""),
         standalone=data.get("standalone"),
