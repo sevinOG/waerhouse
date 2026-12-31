@@ -147,6 +147,19 @@ def calls_for_run(home, room_id: str, run_id: str) -> list[dict]:
     return out
 
 
+def recent_calls(home, room_id: str, *, limit: int = 120) -> list[dict]:
+    """Most recent tool calls across all runs in a chat, newest first."""
+    rows = read_rows(home, room_id)
+    cap = max(1, int(limit or 120))
+    selected = list(reversed(rows[-cap:]))
+    out: list[dict] = []
+    for row in selected:
+        item = dict(row)
+        item["n"] = len(out) + 1
+        out.append(item)
+    return out
+
+
 def latest_run(home, room_id: str, agent_id: str = "") -> str:
     items = runs(home, room_id)
     if agent_id:

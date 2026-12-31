@@ -563,19 +563,29 @@ async def check_extension_health(ext: Extension, *, timeout_s: float = 3.0) -> d
         }
 
 
+def _strip_token_query(path_qs: str) -> str:
+    if "?" not in path_qs:
+        return path_qs
+    from urllib.parse import parse_qsl, urlencode
+
+    path, qs = path_qs.split("?", 1)
+    pairs = [(k, v) for k, v in parse_qsl(qs, keep_blank_values=True) if k.lower() != "token"]
+    return f"{path}?{urlencode(pairs)}" if pairs else path
+
+
 async def proxy_extension_request(
     request: web.Request,
     ext: Extension,
     *,
     target_path: str | None = None,
-    timeout_s: float = 15.0,
+    timeout_s: float = 60.0,
 ) -> web.StreamResponse:
     if not ext.base_url:
         return web.json_response(
             {"error": "extension_offline", "extension": ext.id, "message": f"{ext.label} has no server configured."},
             status=503,
         )
-    path_qs = target_path if target_path is not None else request.path_qs
+    path_qs = _strip_token_query(target_path if target_path is not None else request.path_qs)
     url = ext.base_url + path_qs
     headers = {
         k: v for k, v in request.headers.items()
@@ -585,12 +595,20 @@ async def proxy_extension_request(
     try:
         async with ClientSession(timeout=ClientTimeout(total=timeout_s), trust_env=False) as session:
             async with session.request(request.method, url, headers=headers, data=body) as upstream:
-                raw = await upstream.read()
                 resp_headers = {
                     k: v for k, v in upstream.headers.items()
                     if k.lower() not in _HOP_HEADERS
                 }
-                return web.Response(status=upstream.status, body=raw, headers=resp_headers)
+                cl = upstream.headers.get("Content-Length")
+                if cl is not None and cl.isdigit():
+                    resp_headers["Content-Length"] = cl
+                stream = web.StreamResponse(status=upstream.status, headers=resp_headers)
+                await stream.prepare(request)
+                if request.method.upper() != "HEAD":
+                    async for chunk in upstream.content.iter_chunked(64 * 1024):
+                        await stream.write(chunk)
+                await stream.write_eof()
+                return stream
     except (ClientError, asyncio.TimeoutError, OSError):
         return web.json_response(
             {

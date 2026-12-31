@@ -630,6 +630,172 @@ function callStatus(call) {
   return status || "ok";
 }
 
+const _VIDEO_EXT_RE = /.(mp4|webm|mov|mkv|avi|m4v)$/i;
+const _AUDIO_EXT_RE = /.(mp3|wav|ogg|m4a|flac)$/i;
+const _IMAGE_EXT_RE = /.(jpe?g|png|webp|gif)$/i;
+
+function authedMediaUrl(url) {
+  const raw = String(url || "");
+  if (!raw) return "";
+  const base = (state.serverUrl || "").replace(/\/+$/, "");
+  const full = /^https?:\/\//i.test(raw) || raw.startsWith("blob:") || raw.startsWith("data:") ? raw : `${base}${raw}`;
+  if (!state.token || full.startsWith("blob:") || full.startsWith("data:") || /[?&]token=/.test(full)) return full;
+  const sep = full.includes("?") ? "&" : "?";
+  return `${full}${sep}token=${encodeURIComponent(state.token)}`;
+}
+
+function mediaCategory(item) {
+  const k = String((item && item.kind) || "").toLowerCase();
+  const mime = String((item && item.mime) || "").toLowerCase();
+  const name = String((item && item.name) || "");
+  if (k === "video" || k === "clip" || k === "render" || mime.startsWith("video/") || _VIDEO_EXT_RE.test(name)) return "video";
+  if (k === "audio" || mime.startsWith("audio/") || _AUDIO_EXT_RE.test(name)) return "audio";
+  if (k === "image" || k === "sheet" || mime.startsWith("image/") || _IMAGE_EXT_RE.test(name)) return "image";
+  return "file";
+}
+
+function fmtMediaSize(bytes) {
+  const n = Number(bytes || 0);
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return n ? `${n} B` : "";
+}
+
+function openMediaViewer(item) {
+  const overlay = el("div", { class: "mediaview", role: "dialog", "aria-modal": "true", "aria-label": item.name || "Media preview" });
+  const closeBtn = el("button", { type: "button", class: "icon-btn mediaview-close", "aria-label": "Close preview", text: "×" });
+  const titleEl = el("h2", { class: "mediaview-title", text: item.name || "Media" });
+  const subParts = [];
+  if (item.speaker_name) subParts.push(item.speaker_name);
+  const sz = fmtMediaSize(item.size_bytes);
+  if (sz) subParts.push(sz);
+  const subEl = el("p", { class: "mediaview-sub", text: subParts.join(" · ") });
+  const head = el("header", { class: "mediaview-head" }, [
+    closeBtn,
+    el("div", { class: "mediaview-heading" }, [titleEl, subEl]),
+  ]);
+
+  const stage = el("div", { class: "mediaview-stage" });
+  const src = authedMediaUrl(item.url);
+  const cat = mediaCategory(item);
+  let node;
+  if (cat === "video") {
+    node = el("video", {
+      class: "mediaview-el",
+      src,
+      controls: true,
+      playsinline: true,
+      preload: "metadata",
+    });
+    node.setAttribute("playsinline", "");
+    if (item.thumb_url) node.setAttribute("poster", authedMediaUrl(item.thumb_url));
+  } else if (cat === "audio") {
+    node = el("audio", { class: "mediaview-el", src, controls: true, preload: "metadata" });
+  } else {
+    node = el("img", { class: "mediaview-el", src, alt: item.name || "Image" });
+  }
+  stage.append(node);
+  overlay.append(head, stage);
+
+  const dismiss = () => {
+    for (const m of overlay.querySelectorAll("video, audio")) {
+      try { m.pause(); m.removeAttribute("src"); m.load(); } catch {}
+    }
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      ev.stopPropagation();
+      dismiss();
+    }
+  };
+  closeBtn.addEventListener("click", dismiss);
+  overlay.addEventListener("click", (ev) => { if (ev.target === overlay || ev.target === stage) dismiss(); });
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(overlay);
+  closeBtn.focus();
+}
+
+function openSharedMediaSheet({ chatId, load }) {
+  const sheet = el("div", { class: "sharedmedia", role: "dialog", "aria-modal": "true", "aria-label": "Shared media" });
+  const close = el("button", { type: "button", class: "icon-btn sharedmedia-close", "aria-label": "Close shared media", text: "×" });
+  const heading = el("h2", { class: "toolview-title", text: "Shared media" });
+  const sub = el("p", { class: "toolview-sub", text: "Loading…" });
+  const refresh = el("button", { type: "button", class: "text-btn toolview-refresh", text: "Refresh" });
+  const head = el("header", { class: "toolview-head" }, [
+    close,
+    el("div", { class: "toolview-heading" }, [heading, sub]),
+    refresh,
+  ]);
+  const body = el("div", { class: "sharedmedia-body" });
+  sheet.append(head, body);
+
+  const dismiss = () => {
+    document.removeEventListener("keydown", onKey, true);
+    sheet.remove();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      ev.stopPropagation();
+      dismiss();
+    }
+  };
+  close.addEventListener("click", dismiss);
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(sheet);
+
+  async function paint() {
+    refresh.disabled = true;
+    try {
+      const data = await load(chatId);
+      const items = (data && data.items) || [];
+      sub.textContent = items.length ? `${items.length} item${items.length === 1 ? "" : "s"}` : "No media shared in this chat yet";
+      body.replaceChildren();
+      if (!items.length) {
+        body.append(el("p", { class: "empty", text: "Images, videos, and audio posted in this chat or rendered for it will appear here." }));
+        return;
+      }
+      const grid = el("div", { class: "sharedmedia-grid" });
+      for (const item of items) {
+        const cat = mediaCategory(item);
+        const card = el("button", { type: "button", class: "sharedmedia-card", "aria-label": `Open ${item.name || "media"}` });
+        const thumb = el("div", { class: "sharedmedia-thumb" });
+        if (item.thumb_url) {
+          const img = el("img", { src: authedMediaUrl(item.thumb_url), alt: item.name || "", loading: "lazy" });
+          thumb.append(img);
+        } else if (cat === "video") {
+          const vid = el("video", { src: `${authedMediaUrl(item.url)}#t=0.1`, muted: true, playsinline: true, preload: "metadata" });
+          vid.muted = true;
+          vid.setAttribute("playsinline", "");
+          thumb.append(vid);
+        } else if (cat === "audio") {
+          thumb.append(el("span", { class: "sharedmedia-audio-badge", text: "AUDIO" }));
+        } else {
+          thumb.append(el("img", { src: authedMediaUrl(item.url), alt: item.name || "", loading: "lazy" }));
+        }
+        thumb.append(el("span", { class: "sharedmedia-kind", text: cat.toUpperCase() }));
+        card.append(
+          thumb,
+          el("div", { class: "sharedmedia-name", text: item.name || item.id }),
+          el("div", { class: "sharedmedia-meta", text: [item.speaker_name, fmtMediaSize(item.size_bytes)].filter(Boolean).join(" · ") }),
+        );
+        card.addEventListener("click", () => openMediaViewer(item));
+        grid.append(card);
+      }
+      body.append(grid);
+    } catch {
+      sub.textContent = "Could not load shared media";
+      body.replaceChildren(el("p", { class: "empty", text: "Could not load shared media." }));
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  refresh.addEventListener("click", paint);
+  paint();
+  close.focus();
+}
+
 // Full-screen sheet listing every tool call of one run, in order.
 function openToolViewer({ chatId, runId, title, load }) {
   const sheet = el("div", { class: "toolview", role: "dialog", "aria-modal": "true", "aria-label": "Tool calls" });
@@ -825,16 +991,24 @@ export function mountChat(parent, hooks) {
   stop.setAttribute("aria-label", "Stop reply");
   stop.hidden = true;
   stop.addEventListener("click", () => hooks.onStop());
-  const liveTools = el("button", { type: "button", class: "text-btn live-tools", text: "Tools" });
-  liveTools.setAttribute("aria-label", "Show tool calls of the current run");
-  liveTools.hidden = true;
-  liveTools.addEventListener("click", () => openToolViewer({
-    chatId: id,
-    runId: "latest",
-    title: "Tool calls (latest run)",
-    load: hooks.loadToolCalls,
-  }));
-  const header = el("header", { class: "chat-header" }, [back, heading, room, liveTools, stop, more]);
+  const mediaBtn = el("button", { type: "button", class: "icon-btn chat-media-btn", "aria-label": "Shared media", title: "Shared media" });
+  mediaBtn.innerHTML = icon("gallery");
+  mediaBtn.addEventListener("click", () => {
+    if (hooks.loadChatMedia) openSharedMediaSheet({ chatId: id, load: hooks.loadChatMedia });
+  });
+  const toolsBtn = el("button", { type: "button", class: "icon-btn chat-tools-btn", "aria-label": "Tool calls", title: "Tool calls" });
+  toolsBtn.innerHTML = icon("tools");
+  toolsBtn.addEventListener("click", () => {
+    if (hooks.loadToolCalls) {
+      openToolViewer({
+        chatId: id,
+        runId: "all",
+        title: "Tool calls",
+        load: hooks.loadToolCalls,
+      });
+    }
+  });
+  const header = el("header", { class: "chat-header" }, [back, heading, room, mediaBtn, toolsBtn, stop, more]);
   const live = el("div", { class: "sr", "aria-live": "polite" });
   const transcript = el("div", { class: "transcript" });
   const inner = el("div", { class: "transcript-inner" });
@@ -1221,22 +1395,45 @@ export function mountChat(parent, hooks) {
 
   function attachmentNode(att) {
     if (!att) return el("span");
-    if (att.kind === "image" && att.url) {
+    const cat = mediaCategory(att);
+    if (cat === "image" && att.url) {
       const img = el("img", { class: "attach-img", alt: att.name || "Image" });
+      img.style.cursor = "pointer";
       img.addEventListener("load", stickIfPinned);
+      img.addEventListener("click", () => openMediaViewer(att));
       if (isAuthedMedia(att.url)) {
-        img.dataset.pending = "1";
-        objectUrl(att.url, hooks.mediaBlob).then((src) => {
-          if (!img.isConnected) return;
-          img.src = src;
-          img.removeAttribute("data-pending");
-        }).catch(() => {
-          if (img.isConnected) img.alt = "Image failed to load";
-        });
+        img.src = authedMediaUrl(att.url);
       } else {
         img.src = att.url;
       }
       return img;
+    }
+    if (cat === "video" && att.url) {
+      const wrap = el("div", { class: "attach-video-wrap" });
+      const vid = el("video", {
+        class: "attach-video",
+        src: authedMediaUrl(att.url),
+        controls: true,
+        playsinline: true,
+        preload: "metadata",
+      });
+      vid.setAttribute("playsinline", "");
+      vid.addEventListener("loadedmetadata", stickIfPinned);
+      const bar = el("div", { class: "attach-video-bar" }, [
+        el("span", { class: "attach-video-name", text: att.name || "Video" }),
+        el("button", { type: "button", class: "text-btn attach-video-open", text: "Expand", onClick: () => openMediaViewer(att) }),
+      ]);
+      wrap.append(vid, bar);
+      return wrap;
+    }
+    if (cat === "audio" && att.url) {
+      const aud = el("audio", {
+        class: "attach-audio",
+        src: authedMediaUrl(att.url),
+        controls: true,
+        preload: "metadata",
+      });
+      return aud;
     }
     const button = el("button", { type: "button", class: "file-chip", text: att.name || "File" });
     if (att.url) button.addEventListener("click", () => hooks.onFile(att));
@@ -1261,7 +1458,9 @@ export function mountChat(parent, hooks) {
       if (status === "thinking") summary = "thinking";
       else if (status === "idle" && summary !== "thinking") summary = "idle";
     }
-    liveTools.hidden = !(hooks.loadToolCalls && summary === "thinking");
+    toolsBtn.hidden = !hooks.loadToolCalls;
+    toolsBtn.classList.toggle("active", summary === "thinking");
+    mediaBtn.hidden = !hooks.loadChatMedia;
     statusText.textContent = statusLabel(summary);
     const streaming = bucket(id).items.some((item) => item.status === "streaming");
     stop.hidden = !streaming;
