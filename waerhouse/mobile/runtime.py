@@ -127,6 +127,13 @@ class _Client:
         self.chat_ids: set[str] | None = None
 
 
+def _static_file(path: Path) -> web.FileResponse:
+    """Serve a phone app file that must be revalidated, so an updated eche.js is not kept by the WebView cache."""
+    response = web.FileResponse(path)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 class MobileRuntime:
     def __init__(self, host, *, detect=None, web_root: str | Path | None = None, ping_interval: float = 20.0, broker=None):
         self.host = host
@@ -1491,16 +1498,16 @@ class MobileRuntime:
             return web.Response(text=_PLACEHOLDER, content_type="text/html")
         rel = request.path.lstrip("/")
         if not rel:
-            return web.FileResponse(root / "index.html")
+            return _static_file(root / "index.html")
         target = (root / rel).resolve()
         try:
             target.relative_to(root.resolve())
         except ValueError:
             return web.Response(status=404, text="Not found", content_type="text/plain")
         if target.is_file():
-            return web.FileResponse(target)
+            return _static_file(target)
         if "." not in Path(rel).name and (root / "index.html").is_file():
-            return web.FileResponse(root / "index.html")
+            return _static_file(root / "index.html")
         return web.Response(status=404, text="Not found", content_type="text/plain")
 
     async def _stream(self, request: web.Request) -> web.WebSocketResponse:
