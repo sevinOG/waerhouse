@@ -2011,3 +2011,175 @@ body { background: var(--bg); }
   letter-spacing: 0;
   text-transform: none;
 }
+
+
+/* LDS-164: inline video/audio chat attachments, header tool/media buttons, shared media sheet, media viewer */
+.chat-tools-btn.active {
+  color: var(--accent, #8b5cf6);
+  border-color: rgba(139, 92, 246, 0.55);
+}
+.attach-video-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+.attach-video {
+  width: 100%;
+  max-width: 300px;
+  max-height: 240px;
+  border-radius: 10px;
+  background: #0b0a12;
+  display: block;
+}
+.attach-video-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--dim, #94a3b8);
+}
+.attach-video-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attach-audio {
+  width: 100%;
+  max-width: 280px;
+  display: block;
+}
+.sharedmedia {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #0b0a12);
+  color: var(--ink, #ececf4);
+}
+.sharedmedia-body {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 12px 28px;
+}
+.sharedmedia-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.sharedmedia-card {
+  appearance: none;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  background: var(--surface, #161423);
+  color: inherit;
+  border-radius: 12px;
+  padding: 8px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+}
+.sharedmedia-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0b0a12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sharedmedia-thumb img,
+.sharedmedia-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sharedmedia-kind {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(11, 10, 18, 0.78);
+  color: #e2e8f0;
+}
+.sharedmedia-audio-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #a78bfa;
+}
+.sharedmedia-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sharedmedia-meta {
+  font-size: 11px;
+  color: var(--dim, #94a3b8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mediaview {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 7, 14, 0.96);
+  color: var(--ink, #ececf4);
+}
+.mediaview-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+}
+.mediaview-heading {
+  flex: 1;
+  min-width: 0;
+}
+.mediaview-title {
+  margin: 0;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mediaview-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--dim, #94a3b8);
+}
+.mediaview-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  min-height: 0;
+}
+.mediaview-el {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 10px;
+  background: #000;
+}
+
+.msg.user .attach-video-bar,
+.msg.user .attach-video-open {
+  color: rgba(255, 255, 255, 0.92);
+}

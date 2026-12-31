@@ -1,6 +1,6 @@
 /* App shell only. API calls are never intercepted and never cached. */
 
-const CACHE = "waerhouse-shell-v24";
+const CACHE = "waerhouse-shell-v25";
 const SHELL = [
   "/",
   "/index.html",

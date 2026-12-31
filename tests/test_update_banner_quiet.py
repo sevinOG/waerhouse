@@ -91,4 +91,4 @@ def test_phone_banner_and_icon_sources():
     assert "function extensionIcon(" in main_js
     css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
     assert ".tabs a > .tab-icon" in css
-    assert 'CACHE = "waerhouse-shell-v24"' in (WEB / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "waerhouse-shell-v25"' in (WEB / "sw.js").read_text(encoding="utf-8")

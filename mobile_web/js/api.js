@@ -231,6 +231,9 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
     toolCalls(chatId, runId) {
       return request("GET", `/api/v1/chats/${encodeURIComponent(chatId)}/tools/${encodeURIComponent(runId)}`);
     },
+    chatMedia(chatId) {
+      return request("GET", `/api/v1/chats/${encodeURIComponent(chatId)}/media`);
+    },
     send(chatId, text, clientId, files) {
       const path = `/api/v1/chats/${encodeURIComponent(chatId)}/messages`;
       if (files && files.length) {

@@ -58,7 +58,7 @@ def test_shell_keeps_its_boot_and_extension_route():
     for name in ("standaloneMigration()", "standaloneMigrationDismiss(", "standaloneInstallStart(", "mediaBlob("):
         assert name in api_js
     assert "return response.blob();" in api_js
-    assert 'CACHE = "waerhouse-shell-v24"' in (WEB / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "waerhouse-shell-v25"' in (WEB / "sw.js").read_text(encoding="utf-8")
 
 
 def _playwright_dir() -> Path | None:

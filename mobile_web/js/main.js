@@ -893,6 +893,7 @@ function render() {
       mediaBlob: (url) => api.mediaBlob(url),
       loadToolRuns: (chatId) => api.toolRuns(chatId),
       loadToolCalls: (chatId, runId) => api.toolCalls(chatId, runId),
+      loadChatMedia: (chatId) => api.chatMedia(chatId),
     });
     ensureChat(route.id);
   } else {

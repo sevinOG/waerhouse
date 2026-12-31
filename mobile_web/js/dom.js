@@ -29,6 +29,8 @@ const ICONS = {
   trash: '<path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 13h8l1-13"/>',
   room: '<circle cx="8" cy="9" r="2.25"/><circle cx="16" cy="9" r="2.25"/><path d="M3.5 18.5c.8-2.2 2.6-3.3 4.5-3.3s3.7 1.1 4.5 3.3"/><path d="M13 16.4c.6-.7 1.8-1.2 3-1.2 1.9 0 3.7 1.1 4.5 3.3"/>',
   clip: '<path d="M15.5 7.5 9 14a3 3 0 0 1-4.2-4.2l7.2-7.2a2 2 0 0 1 2.8 2.8L8 12.5"/>',
+  tools: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.4-2.2z"/>',
+  gallery: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15l-5-4-4 3.5-2.5-2L3 18"/>',
 };
 
 export function icon(name) {

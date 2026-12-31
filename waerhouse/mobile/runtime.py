@@ -434,6 +434,7 @@ class MobileRuntime:
         app.router.add_post("/api/v1/chats/{chat_id}/stop", self._stop)
         app.router.add_get("/api/v1/chats/{chat_id}/tools", self._tool_runs)
         app.router.add_get("/api/v1/chats/{chat_id}/tools/{run_id}", self._tool_calls)
+        app.router.add_get("/api/v1/chats/{chat_id}/media", self._chat_media)
         app.router.add_get("/api/v1/media/avatar/{agent_id}", self._avatar)
         app.router.add_get("/api/v1/media/{media_id}", self._media)
         app.router.add_get("/api/v1/stream", self._stream)
@@ -507,7 +508,19 @@ class MobileRuntime:
             return await handler(request)
         header = request.headers.get("Authorization", "")
         token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-        if not token and path in {"/api/v1/events", "/v1/events"}:
+        allow_query_token = (
+            path in {"/api/v1/events", "/v1/events"}
+            or (
+                request.method in {"GET", "HEAD"}
+                and (
+                    path.startswith("/api/v1/media/")
+                    or path.startswith("/api/v1/avatars/")
+                    or path.endswith("/file")
+                    or path.endswith("/thumb")
+                )
+            )
+        )
+        if not token and allow_query_token:
             token = (request.query.get("token") or "").strip()
         device = self.auth.device_for_token(token) if token else None
         if device is None:
@@ -1182,13 +1195,17 @@ class MobileRuntime:
         store = self.host.store
         if store.get_room(chat_id) is None:
             return _json_error(404, "not_found", "No chat with that id.")
-        if run_id == "latest":
-            run_id = tool_trace.latest_run(store.home, chat_id, request.query.get("agent_id") or "")
-        calls = tool_trace.calls_for_run(store.home, chat_id, run_id) if run_id else []
-        source = "trace"
-        if not calls and run_id:
-            calls = tool_trace.audit_calls_for_run(store.home, chat_id, run_id)
-            source = "audit" if calls else "none"
+        if run_id == "all":
+            calls = tool_trace.recent_calls(store.home, chat_id, limit=120)
+            source = "all"
+        else:
+            if run_id == "latest":
+                run_id = tool_trace.latest_run(store.home, chat_id, request.query.get("agent_id") or "")
+            calls = tool_trace.calls_for_run(store.home, chat_id, run_id) if run_id else []
+            source = "trace"
+            if not calls and run_id:
+                calls = tool_trace.audit_calls_for_run(store.home, chat_id, run_id)
+                source = "audit" if calls else "none"
         errors = sum(1 for c in calls if c.get("declined") or str(c.get("status") or "ok") not in {"ok", ""})
         return web.json_response({
             "chat_id": chat_id,
@@ -1327,16 +1344,116 @@ class MobileRuntime:
             return _json_error(500, "error", "Could not stop the generation.")
         return web.json_response({"stopped": bool(count)}, status=202)
 
-    async def _media(self, request: web.Request) -> web.Response:
+    async def _chat_media(self, request: web.Request) -> web.Response:
+        """All images, videos, and audio shared in one chat (chat attachments + Media Studio outputs)."""
+        from aiohttp import ClientError, ClientSession, ClientTimeout
+        from waerhouse import extensions
+
+        chat_id = request.match_info["chat_id"]
+        store = self.host.store
+        if store.get_room(chat_id) is None:
+            return _json_error(404, "not_found", "No chat with that id.")
+
+        items: list[dict] = []
+        media_dir = Path(store.home) / "media"
+        for row in store.room_media(chat_id):
+            mid = str(row.get("id") or "").strip()
+            if not mid:
+                continue
+            meta: dict = {}
+            meta_path = media_dir / f"{mid}.json"
+            if meta_path.is_file():
+                try:
+                    loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        meta = loaded
+                except Exception:
+                    pass
+            mime = str(row.get("mime") or meta.get("mime") or "application/octet-stream")
+            if mime.startswith("video/"):
+                kind = "video"
+            elif mime.startswith("audio/"):
+                kind = "audio"
+            else:
+                kind = "image"
+            blob = media_dir / mid
+            size_bytes = int(meta.get("size") or (blob.stat().st_size if blob.is_file() else 0))
+            items.append({
+                "id": mid,
+                "name": str(meta.get("name") or mid),
+                "kind": kind,
+                "mime": mime,
+                "size_bytes": size_bytes,
+                "url": f"/api/v1/media/{mid}",
+                "thumb_url": f"/api/v1/media/{mid}" if kind == "image" else "",
+                "speaker_name": str(row.get("speaker_name") or ""),
+                "role": str(row.get("role") or ""),
+                "ts": str(row.get("ts") or ""),
+                "source": "chat",
+            })
+
+        # Best-effort: include Media Studio outputs linked to this chat (source_room_id == chat_id).
+        extensions.discover()
+        media_ext = extensions.registry().get("media")
+        if media_ext is not None and media_ext.base_url:
+            try:
+                url = f"{media_ext.base_url}/api/v1/media-lib/items?room_id={chat_id}"
+                async with ClientSession(timeout=ClientTimeout(total=1.5), trust_env=False) as session:
+                    async with session.get(url) as resp:
+                        if resp.status == 200:
+                            body = await resp.json()
+                            for rec in (body.get("items") or []):
+                                if not isinstance(rec, dict) or not rec.get("id"):
+                                    continue
+                                rid = str(rec["id"])
+                                raw_kind = str(rec.get("kind") or "clip").lower()
+                                kind = "video" if raw_kind in ("video", "clip", "render") else ("audio" if raw_kind == "audio" else "image")
+                                created = rec.get("created_at")
+                                ts_str = ""
+                                if isinstance(created, (int, float)) and created > 0:
+                                    from datetime import datetime, timezone
+
+                                    ts_str = datetime.fromtimestamp(created, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                items.append({
+                                    "id": rid,
+                                    "name": str(rec.get("name") or rid),
+                                    "kind": kind,
+                                    "mime": "video/mp4" if kind == "video" else ("audio/mpeg" if kind == "audio" else "image/jpeg"),
+                                    "size_bytes": int(rec.get("size_bytes") or 0),
+                                    "duration": float(rec.get("duration") or 0.0),
+                                    "url": f"/api/v1/media-lib/items/{rid}/file",
+                                    "thumb_url": f"/api/v1/media-lib/items/{rid}/thumb",
+                                    "speaker_name": "Media Studio",
+                                    "role": "agent",
+                                    "ts": ts_str,
+                                    "source": "media_studio",
+                                })
+            except (ClientError, asyncio.TimeoutError, OSError, ValueError):
+                pass
+
+        items.sort(key=lambda it: str(it.get("ts") or ""), reverse=True)
+        return web.json_response({"chat_id": chat_id, "items": items})
+
+    async def _media(self, request: web.Request) -> web.StreamResponse:
         media_id = request.match_info["media_id"]
         if not _safe_id(media_id):
             return _json_error(404, "not_found", "No such file.")
         store = self.host.store
+        blob = Path(store.home) / "media" / media_id
+        if blob.is_file():
+            mime = "application/octet-stream"
+            meta_path = Path(store.home) / "media" / f"{media_id}.json"
+            if meta_path.is_file():
+                try:
+                    mime = json.loads(meta_path.read_text(encoding="utf-8")).get("mime") or mime
+                except Exception:
+                    pass
+            return web.FileResponse(blob, headers={"Content-Type": mime, "Accept-Ranges": "bytes"})
         try:
             data, mime = store.read_media(media_id)
         except Exception:
             return _json_error(404, "not_found", "No such file.")
-        return web.Response(body=data, content_type=mime or "application/octet-stream")
+        return web.Response(body=data, content_type=mime or "application/octet-stream", headers={"Accept-Ranges": "bytes"})
 
     async def _avatar(self, request: web.Request) -> web.Response:
         agent_id = request.match_info["agent_id"]
