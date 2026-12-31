@@ -44,6 +44,163 @@ class StandaloneInstallError(RuntimeError):
 
 # Built-in catalog for first-party public standalone apps so they can be installed
 # even before any extension manifest exists on disk (e.g. migration prompt or fresh install).
+MEDIA_TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "name": "media_list",
+        "description": (
+            "List available videos, audio clips, images, and contact sheets in the Media Studio library "
+            "and chat attachments posted in the current room."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["all", "video", "audio", "image", "sheet"],
+                    "description": "Filter by media kind (default: all).",
+                },
+            },
+        },
+    },
+    {
+        "name": "media_probe",
+        "description": "Inspect video/audio metadata (duration, resolution, fps, codec, audio stream) via ffprobe.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "media_id": {
+                    "type": "string",
+                    "description": "Library media_id, chat attachment media_id, filename, or file path.",
+                },
+            },
+            "required": ["media_id"],
+        },
+    },
+    {
+        "name": "video_contact_sheet",
+        "description": "Generate a JPEG contact sheet of timestamped frames from a video in the library or chat.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "media_id": {"type": "string", "description": "Library or chat attachment media_id, filename, or path."},
+                "times": {"type": "array", "items": {"type": "number"}},
+                "center": {"type": "number"},
+                "n_frames": {"type": "integer", "default": 9},
+                "step": {"type": "number", "default": 0.5},
+            },
+            "required": ["media_id"],
+        },
+    },
+    {
+        "name": "video_plan_edit",
+        "description": "Detect events and draft an Edit Decision List (EDL) for a video.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "media_id": {"type": "string", "description": "Library or chat attachment media_id, filename, or path."},
+                "style": {"type": "string", "default": "generic"},
+                "target_len": {"type": "number", "default": 60.0},
+                "title": {"type": "string"},
+                "require_approval": {"type": "boolean", "default": False},
+            },
+            "required": ["media_id"],
+        },
+    },
+    {
+        "name": "video_edit",
+        "description": (
+            "Submit a background ffmpeg video/audio edit job using a list of operations "
+            "(supported ops: concat/splice/transition, trim/cut, speed, layout_9x16/reframe/crop, "
+            "audio/loudnorm/music, captions/text)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "inputs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Ordered list of library media_ids, chat attachment media_ids, filenames, or paths.",
+                },
+                "ops": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": (
+                        "Ordered edit operations, e.g. [{'op': 'concat', 'transition': 'cut'}], "
+                        "{'op': 'trim', 'start': 0, 'end': 10}, {'op': 'speed', 'factor': 1.5}."
+                    ),
+                },
+                "output_name": {"type": "string", "default": "edited.mp4"},
+                "gpu": {"type": "boolean", "default": True},
+            },
+            "required": ["inputs", "ops"],
+        },
+    },
+    {
+        "name": "video_auto_edit",
+        "description": "Automatically plan and render an edited highlight video from one or more clips.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "clips": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of library or chat attachment media_ids, filenames, or paths.",
+                },
+                "title": {"type": "string", "default": "auto_edit"},
+                "style": {"type": "string", "default": "generic"},
+                "target_len": {"type": "number", "default": 60.0},
+                "formats": {"type": "array", "items": {"type": "string"}},
+                "transition": {"type": "string", "default": "auto"},
+                "loudnorm": {"type": "number", "default": -14.0},
+                "music_id": {"type": "string"},
+                "music_gain": {"type": "number", "default": 0.4},
+                "duck": {"type": "boolean", "default": True},
+                "require_approval": {"type": "boolean", "default": False},
+                "gpu": {"type": "boolean", "default": True},
+            },
+            "required": ["clips"],
+        },
+    },
+    {
+        "name": "media_job_status",
+        "description": "Check progress and output of one background media job or list recent jobs.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Optional job_id to inspect; omit to list recent jobs."},
+            },
+        },
+    },
+    {
+        "name": "video_qa_check",
+        "description": "Run automated QA checks (black frames, frozen frames, silence, audio levels) on a video.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "media_id": {"type": "string", "description": "Library or chat attachment media_id, filename, or path."},
+            },
+            "required": ["media_id"],
+        },
+    },
+]
+
+
+def known_tool_schemas(app_id: str) -> dict[str, dict[str, Any]]:
+    """Return fallback tool schemas for a known standalone app (keyed by tool name)."""
+    key = str(app_id or "").strip().lower()
+    entry = KNOWN_STANDALONE_APPS.get(key)
+    if not isinstance(entry, dict):
+        return {}
+    tp = entry.get("tool_proxy")
+    if not isinstance(tp, dict):
+        return {}
+    return {
+        str(s.get("name")): s
+        for s in (tp.get("schemas") or [])
+        if isinstance(s, dict) and s.get("name")
+    }
+
+
 KNOWN_STANDALONE_APPS: dict[str, dict[str, Any]] = {
     "trade": {
         "id": "trade",
@@ -90,6 +247,7 @@ KNOWN_STANDALONE_APPS: dict[str, dict[str, Any]] = {
         "tool_proxy": {
             "permission": "allow_video_edit",
             "endpoint": "/api/v1/media-lib/tools/{name}",
+            "schemas_endpoint": "/api/v1/media-lib/tools",
             "names": [
                 "media_list",
                 "media_probe",
@@ -100,6 +258,7 @@ KNOWN_STANDALONE_APPS: dict[str, dict[str, Any]] = {
                 "video_plan_edit",
                 "video_qa_check",
             ],
+            "schemas": MEDIA_TOOL_SCHEMAS,
         },
         "standalone": {
             "launch": ["{pythonw}", "{dir}/launch_media.pyw"],
