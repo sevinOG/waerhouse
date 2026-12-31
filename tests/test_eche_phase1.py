@@ -2753,3 +2753,60 @@ def test_eche_relay_passes_done_tool_and_skips_silently(tmp_path):
         assert out2["tool_calls"][0]["function"]["name"] == "done"
     finally:
         relay._POSTS["dir"] = None
+
+
+def test_install_runs_optional_voice_requirements_when_present_and_survives_failure(tmp_path, monkeypatch):
+    monkeypatch.delenv("ECHE_SKIP_WHISPER", raising=False)
+    monkeypatch.delenv("ECHE_SKIP_VOICE", raising=False)
+    files = dict(_files())
+    files["requirements-whisper.txt"] = b"faster-whisper==1.2.1\n"
+    files["requirements-voice.txt"] = b"discord-ext-voice-recv==0.5.2a179\n"
+    commit = "e" * 40
+    pin = _pin(files, commit)
+
+    def make_venv(path):
+        scripts = Path(path) / ("Scripts" if os.name == "nt" else "bin")
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / ("python.exe" if os.name == "nt" else "python")).write_bytes(b"")
+
+    pip_seen = []
+    res = eche_install.install(
+        tmp_path, pin=pin, download=lambda _u: _zip(commit, files), pip=lambda _py, req: pip_seen.append(Path(req).name),
+        pins_ok=lambda *a: "", make_venv=make_venv, audit=lambda *a, **k: None,
+    )
+    assert res["outcome"] == "ok"
+    assert pip_seen == ["requirements.txt", "requirements-whisper.txt", "requirements-voice.txt"]
+
+    # Optional voice failure must not fail the Eche install.
+    def pip_voice_fail(_py, req):
+        if Path(req).name == "requirements-voice.txt":
+            raise eche_install.InstallError("voice wheel missing")
+
+    res2 = eche_install.install(
+        tmp_path / "second", pin=pin, download=lambda _u: _zip(commit, files), pip=pip_voice_fail,
+        pins_ok=lambda *a: "", make_venv=make_venv, audit=lambda *a, **k: None,
+    )
+    assert res2["outcome"] == "ok"
+
+    # ECHE_SKIP_VOICE=1 skips the optional voice install.
+    monkeypatch.setenv("ECHE_SKIP_VOICE", "1")
+    pip_seen3 = []
+    res3 = eche_install.install(
+        tmp_path / "third", pin=pin, download=lambda _u: _zip(commit, files),
+        pip=lambda _py, req: pip_seen3.append(Path(req).name),
+        pins_ok=lambda *a: "", make_venv=make_venv, audit=lambda *a, **k: None,
+    )
+    assert res3["outcome"] == "ok"
+    assert "requirements-voice.txt" not in pip_seen3
+
+    # An Eche version without the file installs exactly as before.
+    monkeypatch.delenv("ECHE_SKIP_VOICE", raising=False)
+    old_files = dict(_files())
+    pip_seen4 = []
+    res4 = eche_install.install(
+        tmp_path / "fourth", pin=_pin(old_files, commit), download=lambda _u: _zip(commit, old_files),
+        pip=lambda _py, req: pip_seen4.append(Path(req).name),
+        pins_ok=lambda *a: "", make_venv=make_venv, audit=lambda *a, **k: None,
+    )
+    assert res4["outcome"] == "ok"
+    assert "requirements-voice.txt" not in pip_seen4
