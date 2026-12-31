@@ -2017,6 +2017,9 @@ def install() -> None:
     from waerhouse.eche.discord_tools import install_discord_bridge_tools
 
     install_discord_bridge_tools()
+    from waerhouse.handbook.tools import install_handbook_tools
+
+    install_handbook_tools()
     from waerhouse import extensions
 
     extensions.register_tools()

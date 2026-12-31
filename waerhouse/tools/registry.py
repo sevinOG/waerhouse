@@ -114,6 +114,8 @@ def display_name(name: str) -> str:
         "video_contact_sheet": "contact sheet",
         "video_plan_edit": "plan edit",
         "video_qa_check": "video qa",
+        "handbook": "handbook",
+        "handbook_search": "handbook search",
     }.get(name, name)
     clean = "".join(ch for ch in shown if ch.isalnum() or ch in "_-")[:32]
     return clean or "tool"

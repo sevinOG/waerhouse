@@ -172,3 +172,9 @@ another backend. API: `media_backends: [{"id": "local", "enabled": true}, ...]`;
 ## Local model downloads
 
 Models download into `<Models folder>\repos\<org--name>` as plain files (no symlinks, no Hugging Face cache layout), so it works on Windows without Developer Mode. Before a download starts, Settings shows how much it needs and how much is free; if there is not enough, the exact numbers are shown and nothing is started. Pick a Models folder on another drive with Browse. An interrupted or cancelled download resumes where it stopped. Progress and Cancel appear in the queue panel. SDXL downloads only the fp16 parts (about 6.5 GB). Wan 1.3B is about 27 GB.
+
+## Waerhouse Handbook
+
+Waerhouse includes a built-in, read-only encyclopedia (`handbook` and `handbook_search` tools) always available to models without confirmation. Calling `handbook()` returns a compact Table of Contents; `handbook(section="<id>")` reads a paged architecture section or single live tool (`tool:<name>`), and `handbook_search(query="...")` runs BM25 keyword search over all architecture docs and live core/extension tools.
+
+The engine in `waerhouse/handbook/engine.py` is pure standard-library Python with no Waerhouse-specific imports, so other harnesses such as Eche can reuse it with their own markdown directory and tool registry provider to keep system prompts small for smaller models.
