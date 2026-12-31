@@ -282,8 +282,16 @@ class EcheProcess:
                 raise ValueError("bad command")
         elif text not in _COMMANDS:
             raise ValueError("bad command")
+        voice = head in {"VOICE_GET", "VOICE_SET", "VOICE_LEAVE"}
+        if voice:
+            from waerhouse.eche.voice_control import timing_log
+
+            timing_log(f"stdin write start {head}")
+        write_started = time.monotonic()
         self.proc.stdin.write((text + "\n").encode("utf-8"))
         self.proc.stdin.flush()
+        if voice:
+            timing_log(f"stdin write done {head} in {time.monotonic() - write_started:.3f}s")
 
     def stop(self, timeout: float = 10) -> None:
         proc = self.proc
@@ -351,6 +359,12 @@ class EcheProcess:
         req = str(data.get("req") or "")
         if not req:
             return
+        try:
+            from waerhouse.eche.voice_control import timing_log
+
+            timing_log(f"reply received req={req} action={data.get('action') or ''} ok={bool(data.get('ok'))}")
+        except Exception:
+            pass
         with self._voice_lock:
             self._voice_replies[req] = dict(data)
             while len(self._voice_replies) > VOICE_REPLY_LIMIT:
