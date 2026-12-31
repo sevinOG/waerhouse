@@ -249,10 +249,11 @@ def test_agent_window_lists_every_model_with_download_buttons_and_image_quality_
         assert {"sdxl-base", "sdxl-turbo", "sdxl-lightning", "chroma1-hd", "z-image-turbo"} <= set(images)
         videos = [d.video_preset.itemData(i) for i in range(d.video_preset.count())]
         assert videos[:2] == ["wan-2.2-ti2v-5b", "wan-1.3b"]
-        # Video models remain selectable for BYOM/cloud; optional video download button was cut
+        # 1.3B was removed: still selectable, and its Download button works
         d.video_preset.setCurrentIndex(videos.index("wan-1.3b"))
-        assert not hasattr(d, "download_video")
+        assert d.download_video.isEnabled() and "Download video model" in d.download_video.text()
         d.video_preset.setCurrentIndex(videos.index("wan-2.2-ti2v-5b"))
+        assert not d.download_video.isEnabled()
         # image model rows
         assert not d.image_steps.isVisibleTo(editor)
         d.image_preset.setCurrentIndex(images.index("chroma1-hd"))

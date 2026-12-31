@@ -1,10 +1,11 @@
 """Build-time and config feature switches for Waerhouse.
 
-Public builds exclude:
-- Hero's GGUF model download tool and host download endpoints (waerhouse/runtime/download.py, gguf_tool.py).
-- Video-to-audio (waerhouse/localgen/v2a/, waerhouse/localgen/audio_run.py).
+Hero's GGUF model download tool (waerhouse/runtime/download.py, gguf_tool.py) and
+video-to-audio (waerhouse/localgen/v2a/, waerhouse/localgen/audio_run.py) are included
+and enabled by default in public builds; both fetch weights only from third-party
+Hugging Face repositories on explicit user action.
 
-External apps (such as the private standalone Trade app) plug into Waerhouse via
+External apps (such as the standalone Trade and Media apps) plug into Waerhouse via
 waerhouse.extensions rather than living in this repository.
 """
 
@@ -17,17 +18,8 @@ from typing import Mapping
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
 
-# Files dropped when exporting the public build (documented in docs/PUBLIC_EXPORT.md).
-PUBLIC_EXPORT_DROP_FILES: tuple[str, ...] = (
-    "waerhouse/runtime/download.py",
-    "waerhouse/runtime/gguf_tool.py",
-    "tests/test_runtime_download.py",
-    "tests/test_hero_download_gguf.py",
-    "waerhouse/localgen/v2a/",
-    "waerhouse/localgen/audio_run.py",
-    "tests/test_v2a_audio.py",
-    "tests/test_v2a_layering.py",
-)
+# Historical export list (Hero GGUF downloader and video-to-audio are now included in public).
+PUBLIC_EXPORT_DROP_FILES: tuple[str, ...] = ()
 
 
 def _env_flag(name: str) -> bool | None:
@@ -66,11 +58,6 @@ def gguf_download_enabled(settings: Mapping | None = None) -> bool:
     """Whether Hero's GGUF model download tool and host download endpoints are active."""
     if not gguf_download_package_present():
         return False
-    pub = _env_flag("WAERHOUSE_PUBLIC_BUILD")
-    if pub is True:
-        return False
-    if pub is False:
-        return True
     explicit = _env_flag("WAERHOUSE_ENABLE_GGUF_DOWNLOAD")
     if explicit is not None:
         return explicit
@@ -90,11 +77,6 @@ def video_to_audio_enabled(settings: Mapping | None = None) -> bool:
     """Whether video-to-audio generation is active."""
     if not video_to_audio_package_present():
         return False
-    pub = _env_flag("WAERHOUSE_PUBLIC_BUILD")
-    if pub is True:
-        return False
-    if pub is False:
-        return True
     explicit = _env_flag("WAERHOUSE_ENABLE_VIDEO_TO_AUDIO")
     if explicit is not None:
         return explicit

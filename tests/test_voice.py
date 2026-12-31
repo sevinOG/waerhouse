@@ -402,6 +402,6 @@ def test_the_audio_panel_has_the_voice_controls():
     panel.load({"local_voice_model": "kokoro", "local_voice": "af_nova"})
     values = panel.values()
     assert values["local_voice_model"] == "kokoro" and values["local_voice"] == "af_nova"
-    assert not hasattr(panel, "download_voice") and panel.voice_name.count() >= 10
+    assert panel.download_voice is not None and panel.voice_name.count() >= 10
     panel.load({})
     assert panel.values()["local_voice_model"] == "none"

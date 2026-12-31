@@ -285,17 +285,18 @@ def test_download_button_is_grayed_when_present_and_follows_the_selection(qtbot,
             "present": {"image": {"sdxl-base": True}, "video": {"wan-1.3b": True, "wan-2.2-ti2v-5b": False}},
         })
         d._select_data(d.image_preset, "sdxl-base")
-        assert not d.download_image.isEnabled() and "downloaded" in d.download_image.text()
-        assert not hasattr(d, "download_video")
-        d._select_data(d.image_preset, "chroma1-hd")
-        assert d.download_image.isEnabled() and "27.5" in d.download_image.text()
-        d.download_image.click()
+        d._select_data(d.video_preset, "wan-1.3b")
+        assert not d.download_video.isEnabled() and "downloaded" in d.download_video.text()
+        assert not d.download_image.isEnabled()
+        d._select_data(d.video_preset, "wan-2.2-ti2v-5b")
+        assert d.download_video.isEnabled() and "34.2" in d.download_video.text()
+        d.download_video.click()
         for thread in list(d._threads):
             thread.wait(3000)
-        assert sent == [("image", "chroma1-hd", "")]
-        d.image_repo.setText("someone/custom")  # a custom repo can't be known to be present: enabled
-        d._select_data(d.image_preset, "sdxl-base")
-        assert d.download_image.isEnabled()
+        assert sent == [("video", "wan-2.2-ti2v-5b", "")]
+        d.video_repo.setText("someone/custom")  # a custom repo can't be known to be present: enabled
+        d._select_data(d.video_preset, "wan-1.3b")
+        assert d.download_video.isEnabled()
     finally:
         host.stop()
 
@@ -321,9 +322,17 @@ def test_settings_model_manager_has_a_download_button_per_model(qtbot, tmp_path,
             "installed": True, "gpu": {"name": "Radeon", "vram_gb": 24}, "free_disk_gb": 200, "models_drive": "C:",
             "present": {"image": {"sdxl-base": True}, "video": {"wan-1.3b": True, "wan-2.2-ti2v-5b": False}},
         })
-        # Public build trims the 14 preset download buttons in Settings; install_local and models_browse stay.
-        assert d.model_buttons == {}
-        assert d.install_local is not None and d.models_browse is not None
+        assert set(d.model_buttons) >= {"sdxl-base", "sdxl-turbo", "sdxl-lightning", "chroma1-hd", "z-image-turbo",
+                                        "wan-2.2-ti2v-5b", "wan-1.3b"}
+        # downloaded: grayed out; missing: enabled and it downloads that model
+        assert not d.model_buttons["sdxl-base"].isEnabled() and d.model_buttons["sdxl-base"].text() == "Downloaded"
+        assert not d.model_buttons["wan-1.3b"].isEnabled()
+        assert d.model_buttons["chroma1-hd"].isEnabled() and "27.5" in d.model_buttons["chroma1-hd"].text()
+        assert d.model_buttons["wan-2.2-ti2v-5b"].isEnabled() and "34.2" in d.model_buttons["wan-2.2-ti2v-5b"].text()
+        d.model_buttons["chroma1-hd"].click()
+        for thread in list(d._threads):
+            thread.wait(3000)
+        assert sent == [("image", "chroma1-hd", "")]
         # the generation settings are not in Settings any more: they live in the agent window
         for name in ("image_preset", "video_preset", "video_resolution", "image_steps", "video_steps", "wan_quality"):
             assert not hasattr(d, name), name

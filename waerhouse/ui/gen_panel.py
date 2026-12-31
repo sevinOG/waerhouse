@@ -168,8 +168,13 @@ class GenerationPanel(QWidget):
         self.download_image = QPushButton("Download image model")
         self.download_image.setObjectName("downloadImage")
         self.download_image.clicked.connect(lambda: self._download("image"))
+        self.download_video = QPushButton("Download video model")
+        self.download_video.setObjectName("downloadVideo")
+        self.download_video.clicked.connect(lambda: self._download("video"))
         self.download_image.setEnabled(False)
+        self.download_video.setEnabled(False)
         form.addRow("", self.download_image)
+        form.addRow("", self.download_video)
         form.addRow("", self.download_status)
         self._form.setRowVisible(self.download_status, False)
 
@@ -465,19 +470,26 @@ class GenerationPanel(QWidget):
             self.image_estimate.setText("")
 
     def _refresh_download_labels(self) -> None:
-        from waerhouse.localgen.models import IMAGE_PRESETS, UNKNOWN_IMAGE_GB
+        from waerhouse.localgen.models import IMAGE_PRESETS, UNKNOWN_IMAGE_GB, UNKNOWN_VIDEO_GB, VIDEO_PRESETS
 
         image_key = self.image_preset.currentData() or "chroma1-hd"
         image_size = float(IMAGE_PRESETS.get(image_key, {}).get("size_gb") or 7)
         if self.image_repo.text().strip():
             image_size = UNKNOWN_IMAGE_GB
+        video_key = self.video_preset.currentData() or "wan-2.2-ti2v-5b"
+        video_size = float(VIDEO_PRESETS.get(video_key, {}).get("size_gb") or 30)
+        if self.video_repo.text().strip():
+            video_size = 80.0 if "14b" in self.video_repo.text().lower() else UNKNOWN_VIDEO_GB
         present = self._local_present or {}
         have_image = not self.image_repo.text().strip() and bool((present.get("image") or {}).get(image_key))
-        # Downloaded already: grayed out. Otherwise it downloads the image model selected right now.
-        self.download_image.setEnabled(self._local_installed and not have_image)
-        self.download_image.setText(
-            "Image model downloaded" if have_image else f"Download image model (~{image_size:g} GB)"
-        )
+        have_video = not self.video_repo.text().strip() and bool((present.get("video") or {}).get(video_key))
+        for button, have, label, size, noun in (
+            (self.download_image, have_image, "image", image_size, "Image"),
+            (self.download_video, have_video, "video", video_size, "Video"),
+        ):
+            # Downloaded already: grayed out. Otherwise it downloads the model selected right now.
+            button.setEnabled(self._local_installed and not have)
+            button.setText(f"{noun} model downloaded" if have else f"Download {label} model (~{size:g} GB)")
 
     def _download(self, kind: str) -> None:
         if not self._local_installed or self.client is None:

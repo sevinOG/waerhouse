@@ -20,21 +20,10 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-# Paths listed in docs/PUBLIC_EXPORT.md
-DROP_PREFIXES = (
-    "waerhouse/localgen/v2a/",
-)
+# Paths excluded from public exports
+DROP_PREFIXES: tuple[str, ...] = ()
 
 DROP_FILES = {
-    # Hero GGUF downloader (excluded from public build)
-    "waerhouse/runtime/download.py",
-    "waerhouse/runtime/gguf_tool.py",
-    "tests/test_runtime_download.py",
-    "tests/test_hero_download_gguf.py",
-    # Video-to-audio (excluded from public build)
-    "waerhouse/localgen/audio_run.py",
-    "tests/test_v2a_audio.py",
-    "tests/test_v2a_layering.py",
     # Personal / dev-only files replaced by the installer or pointing at private branches
     "RUN.bat",
     "UPDATE.bat",
