@@ -275,7 +275,8 @@ def test_minor_media_agent_acts_as_chat_and_sends_no_images(tmp_path):
     })
     engine.run(room, Run(id="r", room_id="lab"), "hello")
     assert store.get_agent("ada")["kind"] == "media"
-    assert log[0]["tools"] is None
+    offered = [t["function"]["name"] for t in (log[0]["tools"] or [])]
+    assert set(offered) <= {"handbook", "handbook_search"}
     assert log[0]["images"] is None
     assert "image_url" not in json.dumps(log[0]["messages"])
 

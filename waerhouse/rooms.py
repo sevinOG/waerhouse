@@ -764,7 +764,8 @@ def _request_wording_text(user_text: str, history: list | None, run_id: str = ""
 
 def allowed_tool_names(agent, media: bool = True, silent: bool = False, audio: list[str] | None = None,
                        watch: bool = False, sandbox_locked: bool = False, main: bool = False,
-                       phone: bool = False, discord_bridge: bool = False) -> list[str]:
+                       phone: bool = False, discord_bridge: bool = False,
+                       handbook: bool = False) -> list[str]:
     """The tools an agent is offered: one group per checked toolset (the Kind dropdown is gone).
     `silent` adds `done`, the choice to post nothing, in a group chat. `audio` is which audio kinds ("sfx", "music") are
     really available to the agent right now (default: whatever its own settings select); the Audio tools box is its
@@ -825,6 +826,12 @@ def allowed_tool_names(agent, media: bool = True, silent: bool = False, audio: l
         for _tname in extensions.registry().tool_names_for_permission("allow_video_edit"):
             if _tool_reg.get(_tname) is not None and _tname not in names:
                 names.append(_tname)
+    if handbook:
+        from waerhouse.handbook.tools import HANDBOOK_TOOLS
+
+        for _hname in HANDBOOK_TOOLS:
+            if _hname not in names:
+                names.append(_hname)
     if silent:
         names.append("done")
     return names
@@ -2230,7 +2237,8 @@ class RoomEngine:
             names = allowed_tool_names(agent, media=media_ok, silent=silent_tool, audio=kinds_audio,
                                        watch=bool(watch_info), sandbox_locked=locked, main=is_main,
                                        phone=self._phone_client(room["id"]),
-                                       discord_bridge=self._discord_bridge_ready(agent))
+                                       discord_bridge=self._discord_bridge_ready(agent),
+                                       handbook=True)
             if "make_media" in names and self._status_known(provider) and not self._media_status(agent, provider):
                 names.remove("make_media")  # no provider can make anything right now (nothing downloaded, no key)
 
@@ -2368,7 +2376,7 @@ class RoomEngine:
                         # Keep the model's words. Do not append the old honesty footer.
                         reply = (again.text or "").strip() or (turn.text or "").strip()
                         turn = dataclasses.replace(turn, text=reply)
-                acting = [n for n in offered if n != "done"]
+                acting = [n for n in offered if n not in {"done", "handbook", "handbook_search"}]
                 action_nudged = False
                 if not calls and not promised and acting and tools and announces_action(turn.text) \
                         and not bridge_agent and not run.cancel.is_set():
