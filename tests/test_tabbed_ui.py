@@ -619,6 +619,7 @@ def test_models_tab_holds_the_moved_rows_and_saves_only_its_keys(qtbot):
         ("modelsBrowse", QPushButton),
         ("cpuOffload", QCheckBox),
         ("attentionSlicing", QCheckBox),
+        ("download_sdxl-base", QPushButton),
     ):
         found = media.findChild(kind, name)
         assert found is not None and found.isVisible(), name
@@ -628,7 +629,7 @@ def test_models_tab_holds_the_moved_rows_and_saves_only_its_keys(qtbot):
     dialog.show()
     for widget in (
         dialog.llamacpp_server, dialog.llamacpp_ctx, dialog.idle_unload, dialog.models_dir,
-        dialog.install_local, dialog.cpu_offload, dialog.attention,
+        dialog.install_local, dialog.cpu_offload, dialog.attention, dialog.model_buttons["sdxl-base"],
     ):
         assert not widget.isVisible()
 

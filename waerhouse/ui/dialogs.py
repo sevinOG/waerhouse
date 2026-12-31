@@ -1771,15 +1771,56 @@ class SettingsDialog(QDialog):
         self.local_progress.setReadOnly(True)
         self.local_progress.setFixedHeight(72)
         local.addRow("", self.local_progress)
-        # Public build trims the 14 optional media/audio preset download buttons (see MEDIA_BUTTONS.md).
-        # Users bring their own local models in the Models folder or use a cloud media provider per agent.
+        # Model manager: every model, with its own Download button. Which one an agent uses is set in the agent window.
         self.model_buttons: dict[str, QPushButton] = {}
         self.model_state: dict[str, QLabel] = {}
-        self.model_groups: dict[str, list[str]] = {}
+        from waerhouse.localgen.models import (
+            AUDIO_PRESETS, IMAGE_PRESETS, LIPSYNC_PRESETS, LISTEN_PRESETS, MASK_PRESETS, MUSIC_PRESETS, VIDEO_PRESETS,
+            VOICE_PRESETS,
+        )
+
+        tables = {"image": IMAGE_PRESETS, "video": VIDEO_PRESETS, "audio": AUDIO_PRESETS, "music": MUSIC_PRESETS,
+                  "listen": LISTEN_PRESETS, "voice": VOICE_PRESETS, "lipsync": LIPSYNC_PRESETS,
+                  "mask": MASK_PRESETS}
+        # Two groups: Media (pictures, clips, lip sync on a clip, and Whisper for hearing them) and Audio (sound, music
+        # and voice).
+        groups = (
+            ("Media models", (("image", ("sdxl-base", "sdxl-turbo", "sdxl-lightning", "chroma1-hd", "z-image-turbo")),
+                              ("video", ("wan-2.2-ti2v-5b", "wan-1.3b", "wan-14b")),
+                              ("mask", ("clipseg",)), ("lipsync", ("latentsync",)), ("listen", ("whisper-small",)))),
+            ("Audio models", (("audio", ("mmaudio",)), ("music", ("acestep",)), ("voice", ("kokoro",)))),
+        )
+        self.model_groups = {
+            title: [key for kind, keys in rows for key in keys if key in tables[kind]]
+            for title, rows in groups
+        }
+        shown = {"lipsync": "Lip sync", "mask": "Inpaint mask"}
         self._model_headings = []
-        self._model_kinds: dict[str, str] = {}
-        self.model_note = QLabel("Waerhouse ships no bundled media models. Place your own local media models in the Models "
-                                 "folder below, or pick a cloud media provider per agent in Edit agent.")
+        for title, kinds in groups:
+            heading = self._title(title)
+            self._model_headings.append(heading)
+            local.addRow(heading)
+            for kind, keys in kinds:
+                for key in keys:
+                    table = tables[kind]
+                    if key not in table:
+                        continue
+                    size = float((table.get(key) or {}).get("size_gb") or 0)
+                    button = QPushButton(f"Download (~{size:g} GB)")
+                    button.setObjectName(f"download_{key}")
+                    button.setEnabled(False)
+                    button.clicked.connect(lambda _checked=False, k=kind, m=key: self._download_model(k, m))
+                    self.model_buttons[key] = button
+                    row = table.get(key) or {}
+                    if row.get("licence"):
+                        button.setToolTip(f"{row.get('label') or key}. About {size:g} GB to download, about "
+                                          f"{float(row.get('vram_gb') or 0):g} GB of graphics memory. Licence: {row['licence']}.")
+                    local.addRow(f"{shown.get(kind, kind.capitalize())}: {key}", button)
+        self._model_kinds = {key: kind for kind, keys in tables.items() for key in keys}
+        self.model_note = QLabel("Each agent picks its image, video, sound, music, voice and lip-sync model in its own window (Edit agent); "
+                                 "the listening model (Whisper) lets agents hear what is said in a video, and the inpaint mask model "
+                                 "(CLIPSeg) lets an edit change only the part of a picture you name. "
+                                 "Nothing downloads until you press its button.")
         self.model_note.setObjectName("Muted")
         local.addRow("", self.model_note)
         self.models_dir = QLineEdit()

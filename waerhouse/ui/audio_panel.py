@@ -89,13 +89,29 @@ class AudioPanel(QWidget):
                              ("Cloud service", "cloud")):
             self.provider.addItem(label, value)
         form.addRow("Provided by", self.provider)
-        self.note = QLabel("Sound, music, spoken lines and lip sync are made only when you ask. "
-                           "Place your own local audio models in the Models folder, or use a cloud/native provider.")
+        self.note = QLabel("Sound, music, spoken lines and lip sync are made only when you ask. An agent that makes a video adds nothing "
+                           "unless you ask; another agent may offer, and waits for your yes.")
         self.note.setObjectName("audioNote")
         self.note.setWordWrap(True)
         form.addRow("", self.note)
+        self.download_audio = QPushButton("Download sound model")
+        self.download_audio.setObjectName("downloadAudio")
+        self.download_audio.clicked.connect(lambda: self._download("audio"))
+        self.download_music = QPushButton("Download music model")
+        self.download_music.setObjectName("downloadMusic")
+        self.download_music.clicked.connect(lambda: self._download("music"))
+        self.download_voice = QPushButton("Download voice model")
+        self.download_voice.setObjectName("downloadVoice")
+        self.download_voice.clicked.connect(lambda: self._download("voice"))
+        self.download_lipsync = QPushButton("Download lip-sync model")
+        self.download_lipsync.setObjectName("downloadLipsync")
+        self.download_lipsync.clicked.connect(lambda: self._download("lipsync"))
         self.status = QLabel("")
         self.status.setObjectName("audioDownloadStatus")
+        form.addRow("", self.download_audio)
+        form.addRow("", self.download_music)
+        form.addRow("", self.download_voice)
+        form.addRow("", self.download_lipsync)
         form.addRow("", self.status)
         self._form.setRowVisible(self.status, False)
         self._refresh()
@@ -135,6 +151,21 @@ class AudioPanel(QWidget):
         self._refresh()
 
     def _refresh(self, *_args) -> None:
+        from waerhouse.localgen.models import AUDIO_PRESETS, LIPSYNC_PRESETS, MUSIC_PRESETS, VOICE_PRESETS
+
+        for kind, combo, button, table, noun in (
+            ("audio", self.audio_model, self.download_audio, AUDIO_PRESETS, "Sound"),
+            ("music", self.music_model, self.download_music, MUSIC_PRESETS, "Music"),
+            ("voice", self.voice_model, self.download_voice, VOICE_PRESETS, "Voice"),
+            ("lipsync", self.lipsync_model, self.download_lipsync, LIPSYNC_PRESETS, "Lip-sync"),
+        ):
+            key = combo.currentData() or "none"
+            wanted = key in table and (kind != "audio" or self._v2a_enabled)
+            have = bool((self._present.get(kind) or {}).get(key))
+            size = float((table.get(key) or {}).get("size_gb") or 0)
+            button.setEnabled(self._installed and wanted and not have)
+            button.setText(f"{noun} model downloaded" if wanted and have else f"Download {noun[0].lower() + noun[1:]} model (~{size:g} GB)")
+            self._form.setRowVisible(button, wanted)
         self._form.setRowVisible(self.voice_name, (self.voice_model.currentData() or "none") != "none")
 
     def _say(self, text: str) -> None:

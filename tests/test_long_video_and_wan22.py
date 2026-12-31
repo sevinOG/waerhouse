@@ -621,7 +621,7 @@ def test_agent_window_offers_wan22_with_its_own_controls_and_estimate(qtbot, tmp
         assert (d.video_steps.value(), d.video_shift.value()) == (50, 5.0)
         assert [d.video_frames.itemData(i) for i in range(d.video_frames.count())] == [49, 81, 121]
         assert d.video_frames.currentData() == 121
-        assert not hasattr(d, "download_video")
+        assert "34.2" in d.download_video.text()
         text = d.wan_estimate.text()
         assert "Wan 2.2 5B" in text and "1280x704" in text and "24 fps" in text and "GB of video memory" in text
         d.video_steps.setValue(30)

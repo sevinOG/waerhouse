@@ -29,15 +29,11 @@ INCLUDE_FILES = (
 EXCLUDE_PREFIXES = ("mobile_web/dev/",)
 PUBLIC_EXCLUDE_PREFIXES = (
     "waerhouse/trading/",
-    "waerhouse/localgen/v2a/",
 )
 PUBLIC_EXCLUDE_FILES = (
     "waerhouse/ui/trading_page.py",
     "waerhouse/ui/ai_picker_panel.py",
     "mobile_web/js/trading.js",
-    "waerhouse/runtime/download.py",
-    "waerhouse/runtime/gguf_tool.py",
-    "waerhouse/localgen/audio_run.py",
 )
 EXCLUDE_PARTS = ("__pycache__", "models", ".git", ".venv", "dist", "build")
 # Model weights and other large binaries never ship. Users bring their own models.

@@ -460,7 +460,7 @@ def test_the_audio_panel_has_the_lipsync_controls():
     panel = AudioPanel()
     panel.load({"local_lipsync_model": "latentsync"})
     assert panel.values()["local_lipsync_model"] == "latentsync"
-    assert not hasattr(panel, "download_lipsync")
+    assert panel.download_lipsync is not None
     panel.load({})
     assert panel.values()["local_lipsync_model"] == "none"
 
@@ -485,9 +485,35 @@ def test_settings_has_a_lipsync_row_in_the_same_format(qtbot, tmp_path, monkeypa
             thread.wait(3000)
         d._apply_local_status({"installed": True, "gpu": {"name": "Radeon", "vram_gb": 24}, "free_disk_gb": 200,
                                "models_drive": "C:", "present": {"lipsync": {"latentsync": False}}})
-        # Public build trims the optional preset download buttons in Settings (including latentsync/clipseg).
-        assert d.model_buttons == {}
-        assert d.model_groups == {}
+        button = d.model_buttons["latentsync"]
+        # it sits in the Media models group (after the video models), not with the Audio ones
+        assert d.model_groups["Media models"][-3:] == ["clipseg", "latentsync", "whisper-small"]
+        mask_button = d.model_buttons["clipseg"]  # the inpainting mask model: Media models, its own Download button
+        assert mask_button.text() == "Download (~0.6 GB)" and "Apache-2.0" in mask_button.toolTip()
+        assert "wan-14b" in d.model_groups["Media models"]
+        assert d.model_groups["Audio models"] == ["mmaudio", "acestep", "kokoro"]
+        from PySide6.QtWidgets import QFormLayout
+
+        form = next(f for f in button.parentWidget().findChildren(QFormLayout) if f.indexOf(button) >= 0)
+        label = form.labelForField(button)
+        assert label is not None and label.text() == "Lip sync: latentsync"
+        assert form.labelForField(mask_button).text() == "Inpaint mask: clipseg"
+        titles = [form.itemAt(i).widget().text() for i in range(form.count())
+                  if form.itemAt(i).widget() is not None and form.itemAt(i).widget().objectName() == "PanelTitle"]
+        order = [t for t in titles if t in ("MEDIA MODELS", "AUDIO MODELS")]
+        assert order == ["MEDIA MODELS", "AUDIO MODELS"]
+        rows = [form.itemAt(i).widget() for i in range(form.count()) if form.itemAt(i).widget() is not None]
+        media_title = next(w for w in rows if w.objectName() == "PanelTitle" and w.text() == "MEDIA MODELS")
+        audio_title = next(w for w in rows if w.objectName() == "PanelTitle" and w.text() == "AUDIO MODELS")
+        assert rows.index(media_title) < rows.index(d.model_buttons["wan-14b"]) < rows.index(button) < rows.index(audio_title)
+        assert button.isEnabled() and "5.5 GB" in button.text() and "Licence" in button.toolTip()
+        button.click()
+        for thread in list(d._threads):
+            thread.wait(3000)
+        assert sent == [("lipsync", "latentsync", "")]
+        d._apply_local_status({"installed": True, "gpu": {"name": "Radeon", "vram_gb": 24}, "free_disk_gb": 200,
+                               "models_drive": "C:", "present": {"lipsync": {"latentsync": True}}})
+        assert not button.isEnabled() and button.text() == "Downloaded"
     finally:
         host.stop()
 

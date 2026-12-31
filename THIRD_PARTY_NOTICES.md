@@ -102,6 +102,10 @@ Check each model's licence before using it commercially.
 
 | Code | Location | License |
 | --- | --- | --- |
+| MMAudio | `waerhouse/localgen/v2a/` | MIT, Copyright (c) 2024 Sony Research Inc. (`LICENSE-MMAudio.txt`) |
+| BigVGAN v2 | `waerhouse/localgen/v2a/ext/bigvgan_v2/` | MIT, Copyright (c) 2024 NVIDIA CORPORATION, with included MIT, Apache-2.0 and BSD-3-Clause notices (`incl_licenses/`) |
+| Synchformer | `waerhouse/localgen/v2a/ext/synchformer/` | MIT, Copyright (c) 2024 Vladimir Iashin |
+| Magnitude-preserving layers for the MMAudio autoencoder | `waerhouse/localgen/v2a/ext/autoencoder/mp_layers.py` | MIT (written for Waerhouse; follows the design published in Karras et al., EDM2, 2024) |
 | ACE-Step | `waerhouse/localgen/acestep/` | MIT (`LICENSE-ACE-Step.txt`); `configuration.py` is from Qwen / Hugging Face, Apache-2.0; `modeling.py` carries an Apache-2.0 header |
 | LatentSync 1.6 | `waerhouse/localgen/lipsync/` | Apache-2.0 (`LICENSE-LatentSync.txt`); the Whisper audio encoder part is MIT (OpenAI) |
 
