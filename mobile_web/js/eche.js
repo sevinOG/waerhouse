@@ -144,6 +144,143 @@ export function mountEche(parent, { api }) {
   ]);
   screen.append(modelCard);
 
+  // Voice chat settings per server: the same per-server VoiceSettings that ?voice set / addressing / bargein change.
+  const vGuild = menuSelect("eche-voice-guild");
+  vGuild.classList.add("eche-ver-select", "eche-voice-select");
+  const vVoice = menuSelect("eche-voice-pick");
+  vVoice.classList.add("eche-ver-select", "eche-voice-select");
+  const vAddr = menuSelect("eche-voice-addressing");
+  vAddr.classList.add("eche-ver-select", "eche-voice-select");
+  const vBarge = menuSelect("eche-voice-bargein");
+  vBarge.classList.add("eche-ver-select", "eche-voice-select");
+  const vField = (id, label, sel) =>
+    el("div", { class: "eche-voice-field" }, [el("span", { class: "eche-ver-label", id: `${id}-label`, text: label }), sel]);
+  const vBadge = el("span", { class: "eche-model-badge eche-voice-badge", text: "Off" });
+  const vStatus = el("div", { class: "eche-model-current eche-voice-status", text: "Loading…" });
+  const vApply = el("button", { type: "button", class: "btn primary eche-voice-apply", text: "Apply", disabled: true });
+  const vLeave = el("button", { type: "button", class: "btn eche-voice-leave", text: "Leave VC", disabled: true });
+  const vRefresh = el("button", { type: "button", class: "btn eche-voice-refresh", text: "Refresh" });
+  const vNote = el("p", { class: "eche-note eche-voice-note", role: "status" });
+  const voiceCard = el("div", { class: "eche-card eche-model-card eche-voice-card" }, [
+    el("div", { class: "eche-model-head" }, [el("span", { class: "eche-ver-label", text: "Voice chat" }), vBadge]),
+    el("p", { class: "eche-note eche-model-notice", text: "Voice settings for each server, the same ones ?voice changes in Discord." }),
+    vField("eche-voice-guild", "Server", vGuild),
+    vStatus,
+    vField("eche-voice-pick", "Voice", vVoice),
+    vField("eche-voice-addressing", "Replies to", vAddr),
+    vField("eche-voice-bargein", "Barge-in", vBarge),
+    el("div", { class: "eche-model-actions" }, [vApply, vLeave, vRefresh]),
+    vNote,
+  ]);
+  screen.append(voiceCard);
+
+  const V_ADDR = [
+    ["name", "Only when someone says Eche's name"],
+    ["auto", "Sounds like they're talking to Eche"],
+    ["always", "Reply to everyone in the channel"],
+  ];
+  const V_BARGE = [
+    ["addressed_clear", "Only a clear line meant for Eche"],
+    ["never", "Never interrupt Eche"],
+    ["always", "Any speech interrupts Eche"],
+  ];
+  let voiceData = { guilds: [], voices: [] };
+  let voiceGuild = "";
+  let voiceBusy = false;
+  const fillSelect = (sel, rows, value) => {
+    sel.replaceChildren();
+    for (const [val, label] of rows) sel.append(el("option", { value: val, text: label }));
+    if (value != null) sel.value = value;
+  };
+  fillSelect(vAddr, V_ADDR, "name");
+  fillSelect(vBarge, V_BARGE, "addressed_clear");
+  const voiceRow = () => (voiceData.guilds || []).find((g) => String(g.id) === voiceGuild) || null;
+  const paintVoiceGuild = () => {
+    const row = voiceRow();
+    const guilds = voiceData.guilds || [];
+    const ready = !!row && !voiceBusy;
+    for (const s of [vGuild, vVoice, vAddr, vBarge]) s.disabled = !ready;
+    vGuild.disabled = voiceBusy || !guilds.length;
+    vApply.disabled = !ready;
+    vLeave.disabled = !ready || !row.on;
+    if (!row) {
+      vBadge.textContent = "Off";
+      vBadge.classList.remove("on");
+      return;
+    }
+    vVoice.value = String(row.voice_id || "");
+    vAddr.value = String(row.addressing || "name");
+    vBarge.value = String(row.barge_in || "addressed_clear");
+    vBadge.textContent = row.on ? "On" : "Off";
+    vBadge.classList.toggle("on", !!row.on);
+    vStatus.textContent = row.on
+      ? `On, in ${row.channel || "a voice channel"}`
+      : "Off. Use ?voice on in Discord while you're in a voice channel.";
+  };
+  const showVoice = (data) => {
+    data = data || {};
+    if (!data.ok && !(data.guilds || []).length) {
+      voiceData = { guilds: [], voices: [] };
+      voiceGuild = "";
+      fillSelect(vGuild, [], "");
+      vStatus.textContent = data.error || "Voice settings aren't available.";
+      paintVoiceGuild();
+      return;
+    }
+    voiceData = data;
+    const guilds = data.guilds || [];
+    if (!guilds.some((g) => String(g.id) === voiceGuild)) {
+      const on = guilds.find((g) => g.on);
+      voiceGuild = guilds.length ? String((on || guilds[0]).id) : "";
+    }
+    fillSelect(vGuild, guilds.map((g) => [String(g.id), String(g.name || g.id) + (g.on ? " (voice on)" : "")]), voiceGuild);
+    fillSelect(vVoice, (data.voices || []).map((v) => [String(v.id), String(v.name || v.id)]), "");
+    if (!guilds.length) vStatus.textContent = "Eche isn't in any server.";
+    paintVoiceGuild();
+  };
+  const loadVoice = async (quiet) => {
+    if (voiceBusy || typeof api.echeVoice !== "function") return;
+    if (!quiet) vNote.textContent = "";
+    try {
+      showVoice(await api.echeVoice());
+    } catch (error) {
+      if (!quiet) vNote.textContent = (error && (error.detail || error.message)) || "Could not load voice settings.";
+    }
+  };
+  const voiceAction = async (fn, busyText) => {
+    if (voiceBusy) return;
+    voiceBusy = true;
+    paintVoiceGuild();
+    vNote.textContent = busyText;
+    try {
+      const res = await fn();
+      voiceBusy = false;
+      showVoice(res);
+      vNote.textContent = res && res.ok ? String(res.note || "Saved.") : String((res && res.error) || "Voice settings could not be saved.");
+    } catch (error) {
+      voiceBusy = false;
+      paintVoiceGuild();
+      vNote.textContent = (error && (error.detail || error.message)) || "Voice settings could not be saved.";
+    }
+  };
+  vGuild.addEventListener("change", () => {
+    voiceGuild = vGuild.value;
+    vNote.textContent = "";
+    paintVoiceGuild();
+  });
+  vApply.addEventListener("click", () => {
+    if (!voiceGuild) return;
+    const body = { guild_id: voiceGuild, voice_id: vVoice.value, addressing: vAddr.value, barge_in: vBarge.value };
+    voiceAction(() => api.echeVoiceSet(body), "Saving…");
+  });
+  vLeave.addEventListener("click", () => {
+    if (!voiceGuild) return;
+    const gid = voiceGuild;
+    voiceAction(() => api.echeVoiceLeave(gid), "Leaving…");
+  });
+  vRefresh.addEventListener("click", () => loadVoice(false));
+  loadVoice(false);
+
   let echeReasoningState = { slot: "llamacpp", enabled: false, installed: true };
   let reasoningSaving = false;
 
@@ -641,6 +778,7 @@ export function mountEche(parent, { api }) {
       clearTimeout(verArmTimer);
       verSelect.closeMenu();
       modelPicker.closeMenu();
+      for (const s of [vGuild, vVoice, vAddr, vBarge]) s.closeMenu();
     },
   };
 }

@@ -192,6 +192,7 @@ class EchePanel(QWidget):
 
         self.settings_form = EcheSettings()
         self.settings_form.save_btn.clicked.connect(self._save_form)
+        self.settings_form.voice_card.bind(self._voice_request, self._voice_runner())
         self.settings_form.install_btn.clicked.connect(self._eche_install)
         self.settings_form.update_btn.clicked.connect(self._eche_install)
         self.settings_form.rollback_btn.clicked.connect(self._eche_rollback)
@@ -787,6 +788,22 @@ class EchePanel(QWidget):
             self._refresh_versions()
 
         run(work, done)
+
+    def _voice_runner(self):
+        window = self._window()
+        run = getattr(window, "_run", None) if window is not None else None
+        return run if callable(run) else None
+
+    def _voice_request(self, action: str = "get", **fields) -> dict:
+        """Voice settings live in the running Eche; ask it over the host's Eche pipe."""
+        window = self._window()
+        client = getattr(window, "client", None)
+        host = getattr(window, "app_host", None)
+        if client is not None and callable(getattr(client, "eche_voice", None)):
+            return dict(client.eche_voice(action, **fields) or {})
+        if host is not None and callable(getattr(host, "eche_voice", None)):
+            return dict(host.eche_voice(action, fields) or {})
+        return {"ok": False, "error": "Voice settings aren't available here."}
 
     def _save_form(self) -> None:
         page = self.settings_form

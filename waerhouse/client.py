@@ -308,6 +308,13 @@ class HostClient:
     def eche_command(self, command: str) -> dict:
         return self.request("POST", "/api/v1/eche/command", {"command": command})
 
+    def eche_voice(self, action: str = "get", **fields) -> dict:
+        if str(action or "get") == "get":
+            return self.request("GET", "/api/v1/eche/voice")
+        body = {"action": str(action)}
+        body.update({k: v for k, v in fields.items() if v is not None})
+        return self.request("POST", "/api/v1/eche/voice", body)
+
     def eche_install(self) -> dict:
         return self.request("POST", "/api/v1/eche/install", {})
 

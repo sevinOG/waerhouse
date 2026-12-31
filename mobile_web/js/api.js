@@ -124,6 +124,15 @@ export function createApi({ getServer, getToken, onUnauthorized }) {
       if (slot) body.slot = slot;
       return request("POST", "/api/v1/eche/model", body);
     },
+    echeVoice() {
+      return request("GET", "/api/v1/eche/voice");
+    },
+    echeVoiceSet(body) {
+      return request("POST", "/api/v1/eche/voice", { action: "set", ...(body || {}) });
+    },
+    echeVoiceLeave(guildId) {
+      return request("POST", "/api/v1/eche/voice", { action: "leave", guild_id: guildId });
+    },
     echeReasoning({ slot } = {}) {
       const q = new URLSearchParams();
       if (slot) q.set("slot", slot);

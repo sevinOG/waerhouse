@@ -479,6 +479,9 @@ class MobileRuntime:
         app.router.add_get("/api/v1/eche/models", self._eche_models)
         app.router.add_post("/api/v1/eche/model", self._eche_set_model)
         app.router.add_get("/api/v1/eche/reasoning", self._eche_reasoning)
+        # Voice chat settings per server (same store as ?voice set). Needs Eche running.
+        app.router.add_get("/api/v1/eche/voice", self._eche_voice_get)
+        app.router.add_post("/api/v1/eche/voice", self._eche_voice_post)
         app.router.add_post("/api/v1/eche/reasoning", self._eche_set_reasoning)
         from waerhouse.mobile.scheduler_routes import register_scheduler_routes
 
@@ -847,6 +850,20 @@ class MobileRuntime:
             "models": models_out,
             "error": str(payload.get("error") or ""),
         })
+
+    async def _eche_voice_get(self, request: web.Request) -> web.Response:
+        host = self.host
+        return web.json_response(await asyncio.to_thread(host.eche_voice, "get", None))
+
+    async def _eche_voice_post(self, request: web.Request) -> web.Response:
+        body = await self._read_body(request)
+        if isinstance(body, web.Response):
+            return body
+        try:
+            payload = await asyncio.to_thread(self.host.eche_voice, str(body.get("action") or "set"), body)
+        except ValueError as exc:
+            return _json_error(400, "bad_request", str(exc)[:180])
+        return web.json_response(payload)
 
     async def _eche_models(self, request: web.Request) -> web.Response:
         from waerhouse.mobile import eche_view

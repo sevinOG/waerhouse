@@ -29,6 +29,14 @@ _COMMANDS = {"PING", "STATUS", "RESET_MEMORY", "UNLOCK_MEMORY"}
 _COG_HEADS = {"TOGGLE_COG", "LOAD_COG", "UNLOAD_COG"}
 _COG_LISTS = {"LIST_COGS", "COG_LIST"}
 COG_MODULE = re.compile(r"^(cogs|core)\.[A-Za-z0-9_.]+$")
+# Voice settings control (Eche voice/control.py). Answered by a "voice_control" event, kept apart from the panel queue.
+_VOICE_REQ = r"[A-Za-z0-9_-]{1,40}"
+VOICE_COMMAND = re.compile(
+    r"^(?:VOICE_GET " + _VOICE_REQ
+    + r"|VOICE_LEAVE " + _VOICE_REQ + r" [0-9]{1,25}"
+    + r"|VOICE_SET " + _VOICE_REQ + r" [0-9]{1,25} (?:-|[a-z]{2}_[a-z0-9]{1,40})"
+    + r" (?:-|name|auto|always) (?:-|addressed_clear|never|always))$")
+VOICE_REPLY_LIMIT = 32
 _KEEP_ENV = {
     "SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "TEMP", "TMP",
     "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
@@ -140,6 +148,8 @@ class EcheProcess:
         self._feed_epoch = secrets.token_hex(4)
         self._feed_lock = threading.Lock()
         self._log_path = self.home / "logs" / "eche.log"
+        self._voice_replies: dict[str, dict] = {}
+        self._voice_lock = threading.Lock()
 
     @property
     def running(self) -> bool:
@@ -267,6 +277,9 @@ class EcheProcess:
         elif head in _COG_LISTS:
             if rest:
                 raise ValueError("bad command")
+        elif head in {"VOICE_GET", "VOICE_SET", "VOICE_LEAVE"}:
+            if not VOICE_COMMAND.fullmatch(text):
+                raise ValueError("bad command")
         elif text not in _COMMANDS:
             raise ValueError("bad command")
         self.proc.stdin.write((text + "\n").encode("utf-8"))
@@ -323,11 +336,30 @@ class EcheProcess:
             if not line:
                 continue
             event = _parse_event(line)
-            if event is not None and _for_panel(event):
+            if event is not None and str(event.get("event") or "") == "voice_control":
+                self._keep_voice_reply(event)
+            elif event is not None and _for_panel(event):
                 self._queue.put(event)
                 self._keep_for_feed(event)
             else:
                 self._log(line)
+
+    def _keep_voice_reply(self, event: dict) -> None:
+        data = event.get("data")
+        if not isinstance(data, dict):
+            return
+        req = str(data.get("req") or "")
+        if not req:
+            return
+        with self._voice_lock:
+            self._voice_replies[req] = dict(data)
+            while len(self._voice_replies) > VOICE_REPLY_LIMIT:
+                self._voice_replies.pop(next(iter(self._voice_replies)))
+
+    def take_voice_reply(self, req: str) -> dict | None:
+        """The voice_control reply for one request id, once. None while it has not arrived."""
+        with self._voice_lock:
+            return self._voice_replies.pop(str(req or ""), None)
 
     def _log(self, line: str) -> None:
         try:
