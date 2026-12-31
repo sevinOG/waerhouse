@@ -333,6 +333,7 @@ class EcheSettings(QWidget):
             self._media_card(),
             self._asset_card(),
             self._backend_card(),
+            self._voice_card(),
         ]
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(12, 12, 12, 12)
@@ -1022,6 +1023,12 @@ class EcheSettings(QWidget):
         else:
             text = ""
         self.version_label.setText(text)
+
+    def _voice_card(self):
+        from waerhouse.ui.eche_voice_settings import VoiceSettingsCard
+
+        self.voice_card = VoiceSettingsCard()
+        return self.voice_card
 
     def show_progress(self, text: str) -> None:
         self.progress.setText(text or "")

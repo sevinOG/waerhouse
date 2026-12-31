@@ -1321,6 +1321,12 @@ class Host:
             error = shown if shown in known else "The model list could not be fetched. Try again."
             return {"ok": True, "models": [], "error": error}
 
+    def eche_voice(self, action: str = "get", body: dict | None = None) -> dict:
+        """Voice settings per server, read or changed in the running Eche (same store as ?voice set)."""
+        from waerhouse.eche.voice_control import request
+
+        return request(getattr(self, "eche", None), action, body)
+
     def eche_events(self) -> list:
         out = []
         eche = getattr(self, "eche", None)
@@ -2215,6 +2221,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/eche/events":
             self._send(200, {"events": host.eche_events()})
             return
+        if path == "/api/v1/eche/voice":
+            self._send(200, host.eche_voice("get"))
+            return
         if path == "/api/v1/eche/install":
             self._send(200, host.eche_install_status())
             return
@@ -2422,6 +2431,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/eche/command":
             self._send(200, host.eche_command(str(body.get("command") or "")))
+            return
+        if path == "/api/v1/eche/voice":
+            body = self._body()
+            try:
+                result = self.host.eche_voice(str(body.get("action") or "set"), body)
+            except ValueError as exc:
+                self._error(400, str(exc) or "bad request")
+                return
+            self._send(200, result)
             return
         if path == "/api/v1/eche/install":
             self._send(200, host.eche_install())

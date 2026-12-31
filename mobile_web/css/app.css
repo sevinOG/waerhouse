@@ -2183,3 +2183,12 @@ body { background: var(--bg); }
 .msg.user .attach-video-open {
   color: rgba(255, 255, 255, 0.92);
 }
+
+/* Eche voice chat settings (phone) */
+.eche-voice-card { gap: 8px; }
+.eche-voice-field { display: flex; flex-direction: column; gap: 4px; }
+.eche-voice-select { width: 100%; }
+.eche-voice-badge.on { color: #86efac; border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.14); }
+.eche-voice-apply { flex: 1; min-height: 42px; }
+.eche-voice-leave, .eche-voice-refresh { flex: 0 0 auto; min-height: 42px; padding: 0 14px; }
+.eche-voice-note { margin: 0; font-size: 12px; }

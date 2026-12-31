@@ -840,6 +840,9 @@ class Handler(BaseHTTPRequestHandler):
             VER["job"] = {"phase": "done", "line": "Switched to " + match["short"][:7] + "."}
             self._json(202, dict(VER["job"]))
             return
+        if path == "/api/v1/eche/voice":
+            self._json(200, eche_voice_change(body))
+            return
         if path == "/api/v1/eche/model":
             if not self._device():
                 return
@@ -961,6 +964,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/eche/versions":
             self._json(200, eche_versions_payload())
+            return
+        if path == "/api/v1/eche/voice":
+            self._json(200, eche_voice_payload())
             return
         if path == "/api/v1/eche/models":
             self._json(200, {
@@ -1702,6 +1708,65 @@ def collect(sock, predicate, timeout=6):
     raise SystemExit("timed out: " + ",".join(event.get("type", "?") for event in events))
 
 
+
+# Eche voice settings mock (phone screenshots / tests).
+_VOICE_IDS = [
+    "af_heart", "af_bella", "af_nicole", "af_sarah", "af_sky", "af_nova",
+    "af_jessica", "af_kore", "af_river", "af_alloy", "af_aoede",
+    "bf_emma", "bf_isabella", "bf_alice", "bf_lily",
+    "am_adam", "am_michael", "am_eric", "am_liam", "am_onyx", "am_puck",
+    "am_echo", "am_fenrir", "bm_george", "bm_lewis", "bm_daniel", "bm_fable",
+]
+
+
+def _voice_label(vid):
+    prefix, _, rest = vid.partition("_")
+    accent = {"a": "American", "b": "British"}.get(prefix[:1], "")
+    sex = {"f": "female", "m": "male"}.get(prefix[1:2], "")
+    return f"{rest.capitalize()} ({sex}, {accent})"
+
+
+ECHE_VOICE_STATE = {
+    "guilds": [
+        {"id": "1001", "name": "twins stream", "on": True, "channel": "twins stream waiting room",
+         "voice_id": "af_heart", "addressing": "name", "barge_in": "addressed_clear"},
+        {"id": "1002", "name": "Game Night", "on": False, "channel": "",
+         "voice_id": "bm_george", "addressing": "auto", "barge_in": "never"},
+    ],
+}
+
+
+def eche_voice_payload():
+    return {
+        "ok": True, "running": True, "available": True,
+        "guilds": [dict(g) for g in ECHE_VOICE_STATE["guilds"]],
+        "voices": [{"id": v, "name": _voice_label(v), "description": ""} for v in _VOICE_IDS],
+        "default_voice": "af_heart",
+    }
+
+
+def eche_voice_change(body):
+    body = body or {}
+    gid = str(body.get("guild_id") or "")
+    row = next((g for g in ECHE_VOICE_STATE["guilds"] if g["id"] == gid), None)
+    out = eche_voice_payload()
+    if row is None:
+        out.update(ok=False, error="Eche is not in that server.")
+        return out
+    if body.get("action") == "leave":
+        row.update(on=False, channel="")
+        out = eche_voice_payload()
+        out["note"] = "Voice chat off. Eche left the voice channel."
+        return out
+    for key in ("voice_id", "addressing", "barge_in"):
+        val = str(body.get(key) or "-")
+        if val != "-":
+            row[key] = val
+    out = eche_voice_payload()
+    out["note"] = "Voice settings saved."
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description="Waerhouse mobile API mock")
     parser.add_argument("--host", default="127.0.0.1")
@@ -1720,3 +1785,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

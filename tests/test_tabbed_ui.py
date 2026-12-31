@@ -509,7 +509,7 @@ def test_eche_lives_on_its_tab_and_saving_keeps_the_owner_rules(qtbot):
     assert form.findChild(QTabWidget, "echeSettingTabs") is None
     assert form.card_titles() == [
         "Discord", "Admins", "Provider & model", "Runtime", "Reasoning", "Web search",
-        "In the prompt", "Memory summarizer", "Media APIs", "Asset safety", "Backend",
+        "In the prompt", "Memory summarizer", "Media APIs", "Asset safety", "Backend", "Voice",
     ]
     for widget in (
         panel.run_btn, panel.stop_btn, panel.dot, panel.announce_btn, panel.reset_btn, panel.unlock_btn,

@@ -349,7 +349,7 @@ def test_the_card_grid_follows_the_width(qtbot):
     assert _grid_pos(form, 1) == (1, 0)
     assert form.card_titles() == [
         "Discord", "Admins", "Provider & model", "Runtime", "Reasoning", "Web search",
-        "In the prompt", "Memory summarizer", "Media APIs", "Asset safety", "Backend",
+        "In the prompt", "Memory summarizer", "Media APIs", "Asset safety", "Backend", "Voice",
     ]
 
 
