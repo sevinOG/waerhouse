@@ -424,6 +424,15 @@ def install(
                 pip(str(python), whisper_req)
             except Exception:
                 say("Optional speech-to-text packages skipped.")
+        # Optional Discord voice packages (voice receive, Kokoro speech). Same rules as whisper:
+        # only when the Eche version ships the file, and a failure never fails the install.
+        voice_req = staging / "requirements-voice.txt"
+        if voice_req.is_file() and (os.environ.get("ECHE_SKIP_VOICE") or "").strip() != "1":
+            say("Installing optional voice packages.")
+            try:
+                pip(str(python), voice_req)
+            except Exception:
+                say("Optional voice packages skipped.")
         # Eche's own window: unpack gui/ from the same archive, after the pinned files were checked,
         # so the pin's file list stays exactly as it was. A failure here never fails the install.
         try:
