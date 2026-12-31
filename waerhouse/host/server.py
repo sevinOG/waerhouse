@@ -2433,13 +2433,23 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, host.eche_command(str(body.get("command") or "")))
             return
         if path == "/api/v1/eche/voice":
-            body = self._body()
+            # body was already read at the top of _post. Reading again waits for bytes the
+            # client will never send, so Apply hung until the desktop's 30 s read timeout.
+            from waerhouse.eche.voice_control import timing_log
+
+            started = time.monotonic()
+            action = str(body.get("action") or "set")
+            timing_log(f"route POST /api/v1/eche/voice enter action={action}")
             try:
                 result = self.host.eche_voice(str(body.get("action") or "set"), body)
             except ValueError as exc:
                 self._error(400, str(exc) or "bad request")
                 return
             self._send(200, result)
+            timing_log(
+                f"route POST /api/v1/eche/voice done action={action} ok={bool(result.get('ok'))} "
+                f"elapsed={time.monotonic() - started:.2f}s"
+            )
             return
         if path == "/api/v1/eche/install":
             self._send(200, host.eche_install())
