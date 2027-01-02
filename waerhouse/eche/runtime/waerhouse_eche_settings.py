@@ -68,6 +68,7 @@ _MODEL_SLOTS = {
     "openrouter": "openrouter",
     "xai": "xai",
     "meta": "meta",
+    "gemini": "gemini",
     "llamacpp": "llamacpp",
     "ollama": "ollama",
 }
@@ -76,6 +77,7 @@ _SLOT_SECRETS = {
     "openrouter": "openrouter_api_key",
     "meta": "meta_api_key",
     "xai": "xai_api_key",
+    "gemini": "gemini_api_key",
 }
 _SECRET_NAMES = frozenset({
     "discord_token", "inf_api_key", "openrouter_api_key", "meta_api_key", "xai_api_key",

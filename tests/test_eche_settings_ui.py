@@ -296,7 +296,7 @@ def test_helper_list_models_cache_refresh_and_never_a_secret(tmp_path):
     assert "401" not in payload["error"]
     assert "bearer" not in payload["error"].lower()
 
-    unknown = _run_helper(tmp_path, {"list_models": {"slot": "gemini", "refresh": True}}, data)
+    unknown = _run_helper(tmp_path, {"list_models": {"slot": "nope_unknown_slot", "refresh": True}}, data)
     assert unknown.returncode == 0, unknown.stderr.decode("utf-8")
     payload = json.loads(unknown.stdout.decode("utf-8"))
     assert payload["models"] == []
