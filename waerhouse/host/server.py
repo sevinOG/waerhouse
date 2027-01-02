@@ -1342,15 +1342,18 @@ class Host:
 
     def eche_status(self) -> dict:
         from waerhouse.eche.install import peek_latest_sha
-        from waerhouse.eche.paths import active_backend, current_file
+        from waerhouse.eche.paths import active_backend, current_file, previous_file
 
         running = bool(getattr(getattr(self, "eche", None), "running", False))
         pointer = current_file(self.store.home)
         commit = pointer.read_text(encoding="utf-8").strip() if pointer.is_file() else ""
+        prev_pointer = previous_file(self.store.home)
+        previous = prev_pointer.read_text(encoding="utf-8").strip() if prev_pointer.is_file() else ""
         return {
             "running": running,
             "installed": active_backend(self.store.home) is not None,
             "commit": commit,
+            "previous": previous,
             "latest": peek_latest_sha(),
         }
 

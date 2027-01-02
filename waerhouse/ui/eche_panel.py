@@ -1,12 +1,13 @@
-"""Eche tab: hosts the embedded standalone Eche GUI inside Waerhouse."""
+"""Eche tab: thin mount of the standalone Eche GUI inside Waerhouse."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -87,7 +88,6 @@ def _load_eche_hosted_module(backend_root: Path):
     root_str = str(Path(backend_root).resolve())
     loaded_root = getattr(_load_eche_hosted_module, "_loaded_root", None)
     if loaded_root != root_str:
-        # Remove stale Eche gui/core modules when switching backend versions.
         for mod_name in list(sys.modules):
             if mod_name == "gui" or mod_name.startswith("gui.") or mod_name == "core" or mod_name.startswith("core."):
                 sys.modules.pop(mod_name, None)
@@ -120,21 +120,13 @@ class EchePanel(QWidget):
         self._loaded_once = False
         self._last_values: dict = {}
 
-        # Fallback attributes when embedded GUI is not yet mounted
-        self.dot = QLabel("")
-        self.dot.setObjectName("StatusDot")
-        self.dot.setFixedSize(8, 8)
-        self.title_dot = self.dot
-        self.settings_form = None
+        # Placeholder / fallback attributes when embedded GUI is not yet mounted
+        self.dot: QLabel | None = None
+        self.title_dot: QLabel | None = None
         self.gpu_holder_label = QLabel("GPU: —")
         self.gpu_holder_label.setObjectName("echeGpuHolder")
-        self.gpu_label = QLabel("GPU queue: —")
-        self.gpu_label.setObjectName("echeGpuQueue")
-        self.dm_btn = None
         self.run_btn = None
         self.stop_btn = None
-        self.reasoning_toggle = None
-        self.backend_label = None
         self.default_tools = None
         self.admin_tools = None
 
@@ -146,6 +138,12 @@ class EchePanel(QWidget):
         self._timer.start()
         self._paint_dot(False)
         self._refresh_gpu_holder()
+
+    @property
+    def settings_form(self):
+        if self._embedded is None:
+            return None
+        return getattr(self._embedded, "settings_window", None)
 
     # ---- Mounting standalone Eche GUI ---------------------------------
     def _resolve_gui_root(self) -> tuple[Path | None, str]:
@@ -179,6 +177,12 @@ class EchePanel(QWidget):
         self._embedded = None
         self._placeholder = None
         self._mounted_root = None
+        self.dot = None
+        self.title_dot = None
+        self.run_btn = None
+        self.stop_btn = None
+        self.default_tools = None
+        self.admin_tools = None
 
     def _mount_embedded_gui(self) -> bool:
         gui_root, missing = self._resolve_gui_root()
@@ -204,24 +208,27 @@ class EchePanel(QWidget):
 
         try:
             hosted_mod = _load_eche_hosted_module(gui_root)
-            adapter = hosted_mod.HostAdapter(
-                start_bot=self._run,
-                stop_bot=self._stop,
-                send_command=self._send,
-                open_dm=self._open_dm,
-                read_settings=self._host_read_settings,
-                save_settings=self._host_save_settings,
-                list_models=self._host_list_models,
-                voice_request=self._voice_request,
-                voice_runner=self._voice_runner(),
-                install_backend=self._eche_install,
-                update_backend=self._eche_install,
-                rollback_backend=self._eche_rollback,
-                refresh_versions=self._host_versions,
-                refresh_gpu_holder=self._host_gpu_holder,
-                backend_root=self._backend_root,
-                run_async=self._host_run_async,
-            )
+            adapter_kwargs = {
+                "start_bot": self._run,
+                "stop_bot": self._stop,
+                "send_command": self._send,
+                "read_settings": self._host_read_settings,
+                "save_settings": self._host_save_settings,
+                "list_models": self._host_list_models,
+                "voice_request": self._voice_request,
+                "voice_runner": self._voice_runner(),
+                "install_backend": self._eche_install,
+                "update_backend": self._eche_install,
+                "stop_and_update_backend": self._eche_stop_and_update,
+                "rollback_backend": self._eche_rollback,
+                "refresh_versions": self._host_versions,
+                "backend_root": self._backend_root,
+                "run_async": self._host_run_async,
+            }
+            if dataclasses.is_dataclass(hosted_mod.HostAdapter):
+                allowed = {f.name for f in dataclasses.fields(hosted_mod.HostAdapter)}
+                adapter_kwargs = {k: v for k, v in adapter_kwargs.items() if k in allowed}
+            adapter = hosted_mod.HostAdapter(**adapter_kwargs)
             widget = hosted_mod.create_embedded_widget(adapter, parent=self)
         except Exception as exc:
             self._build_placeholder("error", str(exc))
@@ -231,20 +238,12 @@ class EchePanel(QWidget):
         self._mounted_root = gui_root
         self._root_layout.addWidget(widget, 1)
 
-        # Expose standard attributes for MainWindow, EcheDrawer, and tests
-        self.dot = widget.dot
-        self.title_dot = widget.dot
+        self.dot = widget.loading
+        self.title_dot = widget.loading
         self.run_btn = widget.run_button
         self.stop_btn = widget.stop_button
-        self.dm_btn = widget.dm_btn
-        self.reasoning_toggle = widget.reasoning_toggle
-        self.backend_label = widget.backend_label
-        self.settings_form = widget.settings_window
         self.default_tools = widget.default_tools_box
         self.admin_tools = widget.admin_tools_box
-        if widget._hosted_status is not None:
-            self.gpu_holder_label = widget._hosted_status.gpu_holder_label
-            self.gpu_label = widget._hosted_status.gpu_label
         self._paint_dot(self._tab_ready, self._tab_error)
         self._refresh_versions()
         return True
@@ -313,15 +312,10 @@ class EchePanel(QWidget):
         box.addStretch(2)
 
         self._placeholder = frame
-        self.settings_form = None
         self._root_layout.addWidget(frame, 1)
         last = getattr(self, "_last_install_result", None)
         if last and not getattr(self, "_install_busy", False):
             self._show_install_status(last)
-
-    @property
-    def _feed_pop(self):
-        return getattr(self._embedded, "_feed_pop", None) if self._embedded is not None else None
 
     # ---- Host callbacks -----------------------------------------------
     def _window(self):
@@ -434,8 +428,6 @@ class EchePanel(QWidget):
             notice = RESTART_NOTICE
 
         fresh = self._host_read_settings()
-        self._refresh_backend(fresh.get("values") or {})
-        self._sync_quick_reasoning(fresh.get("values") or {})
         fresh["notice"] = notice or "Saved."
         return fresh
 
@@ -453,16 +445,51 @@ class EchePanel(QWidget):
     def _host_versions(self) -> dict:
         win = self._window()
         client = getattr(win, "client", None)
+        active = ""
+        rollback = ""
+        installed = self._mounted_root is not None
         fn = getattr(client, "eche_versions", None)
-        if not callable(fn):
-            return {"active": "", "rollback": "", "installed": self._mounted_root is not None}
-        try:
-            row = dict(fn() or {})
-        except Exception:
-            row = {}
-        active = str(row.get("active") or "")
-        rollback = str(row.get("rollback") or "")
-        return {"active": active, "rollback": rollback, "installed": bool(active or self._mounted_root)}
+        if callable(fn):
+            try:
+                row = dict(fn() or {})
+                active = str(row.get("active") or row.get("commit") or "").strip()
+                rollback = str(row.get("rollback") or row.get("previous") or "").strip()
+                if "installed" in row:
+                    installed = bool(row.get("installed"))
+            except Exception:
+                pass
+        if not active or not rollback:
+            status_fn = getattr(client, "eche_status", None)
+            if callable(status_fn):
+                try:
+                    st = dict(status_fn() or {})
+                    if not active:
+                        active = str(st.get("commit") or st.get("active") or "").strip()
+                    if not rollback:
+                        rollback = str(st.get("previous") or st.get("rollback") or "").strip()
+                    if st.get("installed"):
+                        installed = True
+                except Exception:
+                    pass
+        if not active or not rollback:
+            home = self._eche_home()
+            if home is not None:
+                try:
+                    from waerhouse.eche.paths import active_backend, current_file, previous_file
+
+                    if not active:
+                        cf = current_file(home)
+                        if cf.is_file():
+                            active = cf.read_text(encoding="utf-8").strip()
+                    if not rollback:
+                        pf = previous_file(home)
+                        if pf.is_file():
+                            rollback = pf.read_text(encoding="utf-8").strip()
+                    if active_backend(home) is not None:
+                        installed = True
+                except Exception:
+                    pass
+        return {"active": active, "rollback": rollback, "installed": bool(active or installed)}
 
     def _host_gpu_holder(self) -> str:
         try:
@@ -528,22 +555,22 @@ class EchePanel(QWidget):
         if callable(fn):
             self._call(lambda: fn(command), f"Command {command} failed")
 
-    def _open_dm(self) -> None:
-        win = self._window()
-        fn = getattr(win, "open_eche_dm", None)
-        if callable(fn):
-            fn()
-
     # ---- Install / Update / Rollback ----------------------------------
     def _refresh_versions(self) -> None:
-        if self._embedded is None or self._embedded.settings_window is None:
+        if self._embedded is None:
             return
         info = self._host_versions()
-        self._embedded.settings_window.set_version_info(
-            active=info.get("active", ""),
-            rollback=info.get("rollback", ""),
-            installed=bool(info.get("installed")),
-        )
+        setter = getattr(self._embedded, "set_hosted_version_info", None)
+        if callable(setter):
+            setter(info)
+            return
+        settings = self._embedded_settings()
+        if settings is not None and hasattr(settings, "set_version_info"):
+            settings.set_version_info(
+                active=info.get("active", ""),
+                rollback=info.get("rollback", ""),
+                installed=bool(info.get("installed")),
+            )
 
     def _eche_install(self) -> None:
         win = self._window()
@@ -596,16 +623,14 @@ class EchePanel(QWidget):
             return
 
         def got(row) -> None:
-            if not getattr(self, "_install_busy", False):
+            if not isinstance(row, dict):
                 return
-            row = row if isinstance(row, dict) else {}
             phase = str(row.get("phase") or "")
             if phase in ("finished", "failed"):
                 self._finish_install(row)
             elif phase == "running":
                 self._show_install_status(row)
             elif phase == "idle":
-                # The install that was running is no longer tracked; stop waiting.
                 self._finish_install({"phase": "finished", "line": "The install finished. Check the Eche tab.", "outcome": ""})
 
         self._host_run_async(fn, got)
@@ -640,7 +665,7 @@ class EchePanel(QWidget):
                     bar.setRange(0, 100)
                     bar.setValue(int(percent))
                 else:
-                    bar.setRange(0, 0)  # busy bar when the percent is unknown
+                    bar.setRange(0, 0)
             label.setVisible(bool(line))
             label.setText(line)
             color = ""
@@ -649,6 +674,14 @@ class EchePanel(QWidget):
             elif phase == "finished":
                 color = SUCCESS_TEXT
             label.setStyleSheet(f"color: {color};" if color else "")
+        if self._embedded is not None:
+            setter = getattr(self._embedded, "set_hosted_install_status", None)
+            if callable(setter):
+                try:
+                    setter(dict(row))
+                    return
+                except Exception:
+                    pass
         settings = self._embedded_settings()
         setter = getattr(settings, "set_install_status", None)
         if callable(setter):
@@ -703,11 +736,31 @@ class EchePanel(QWidget):
         color = DANGER_TEXT if phase == "failed" else (SUCCESS_TEXT if phase == "finished" else "")
         label.setStyleSheet(f"color: {color};" if color else "")
 
+    def _eche_stop_and_update(self) -> None:
+        win = self._window()
+        client = getattr(win, "client", None)
+        stop_fn = getattr(client, "eche_stop", None)
+        if not callable(stop_fn) or getattr(self, "_install_busy", False):
+            return
+        self._restart_after_install = True
+        self._show_install_status({"phase": "running", "line": "Stopping Eche…", "percent": None})
+
+        def _after_stop(res) -> None:
+            if isinstance(res, dict) and res.get("ok") is False and res.get("error"):
+                self._restart_after_install = False
+                self._show_install_status({"phase": "failed", "line": f"Could not stop Eche: {res.get('error')}"})
+                return
+            self._eche_install()
+
+        self._host_run_async(stop_fn, _after_stop)
+
     def _finish_install(self, row: dict) -> None:
         timer = getattr(self, "_install_timer", None)
         if timer is not None:
             timer.stop()
         self._install_busy = False
+        restart = bool(getattr(self, "_restart_after_install", False))
+        self._restart_after_install = False
         phase = str(row.get("phase") or "")
         outcome = str(row.get("outcome") or "")
         if phase == "failed":
@@ -720,10 +773,11 @@ class EchePanel(QWidget):
         self._last_install_result = {"phase": "finished", "line": text, "outcome": outcome}
         if outcome == "current":
             self._show_install_status(self._last_install_result)
-            return
-        self._after_backend_change()
-        # The placeholder may have been replaced by the embedded GUI; show the result wherever it is now.
-        self._show_install_status(self._last_install_result)
+        else:
+            self._after_backend_change()
+            self._show_install_status(self._last_install_result)
+        if restart:
+            self._run()
 
     def _eche_rollback(self) -> None:
         win = self._window()
@@ -739,58 +793,18 @@ class EchePanel(QWidget):
         self._load_saved()
 
     # ---- Sync & Polling -----------------------------------------------
-    def _refresh_backend(self, values: dict | None = None) -> None:
-        if self._embedded is None:
-            return
-        vals = values if values is not None else self._last_values
-        backend = str(vals.get("provider_backend") or "cloud").strip().lower()
-        label = _BACKEND_NAMES.get(backend, backend or "Groq")
-        model_key = {
-            "cloud": "cloud_model",
-            "ollama": "ollama_model",
-            "openrouter": "openrouter_model",
-            "xai": "xai_model",
-            "meta": "meta_model",
-            "gemini": "gemini_model",
-            "llamacpp": "llamacpp_model",
-        }.get(backend, "cloud_model")
-        model = str(vals.get(model_key) or "").strip()
-        self._embedded.set_hosted_backend_label(f"{label} · {model}" if model else label)
-
-    def _sync_quick_reasoning(self, values: dict | None = None) -> None:
-        if self._embedded is None or not hasattr(self._embedded, "reasoning_toggle"):
-            return
-        vals = values if values is not None else self._last_values
-        backend = str(vals.get("provider_backend") or "cloud").strip().lower()
-        rkey = {
-            "cloud": "cloud_reasoning",
-            "ollama": "ollama_reasoning",
-            "openrouter": "openrouter_reasoning",
-            "xai": "xai_reasoning",
-            "meta": "meta_reasoning",
-            "gemini": "cloud_reasoning",
-            "llamacpp": "ollama_reasoning",
-        }.get(backend, "cloud_reasoning")
-        on = str(vals.get(rkey) or "").strip().lower() in ("1", "true", "yes", "on")
-        box = self._embedded.reasoning_toggle
-        if box.isChecked() != on:
-            box.blockSignals(True)
-            box.setChecked(on)
-            box.blockSignals(False)
-
     def _load_saved(self) -> None:
-        if self._embedded is None or self._embedded.settings_window is None:
+        settings = self._embedded_settings()
+        if settings is None:
             return
 
         def _done(row):
-            if not isinstance(row, dict) or self._embedded is None:
+            if not isinstance(row, dict) or self._embedded_settings() is None:
                 return
             vals = dict(row.get("values") or {})
             secs = dict(row.get("secrets_set") or {})
             rt = row.get("runtime")
-            self._embedded.settings_window.load_from_host(vals, secs, rt)
-            self._refresh_backend(vals)
-            self._sync_quick_reasoning(vals)
+            self._embedded_settings().load_from_host(vals, secs, rt)
 
         self._host_run_async(self._host_read_settings, _done)
 
@@ -804,10 +818,11 @@ class EchePanel(QWidget):
 
     def _refresh_gpu_holder(self) -> None:
         text = self._host_gpu_holder()
-        if self._embedded is not None:
-            self._embedded.set_hosted_gpu_holder(text)
-        else:
-            self.gpu_holder_label.setText(text)
+        if self.gpu_holder_label is not None:
+            try:
+                self.gpu_holder_label.setText(text)
+            except RuntimeError:
+                pass
 
     def _poll(self) -> None:
         self._drain()
@@ -854,8 +869,11 @@ class EchePanel(QWidget):
         self._tab_ready = bool(ready)
         self._tab_error = bool(error)
         color = DANGER_TEXT if error else (SUCCESS_TEXT if ready else "#6b7280")
-        if self.dot is not None:
-            self.dot.setStyleSheet(f"background-color: {color}; border-radius: 4px;")
+        if isinstance(self.dot, QLabel):
+            try:
+                self.dot.setStyleSheet(f"background-color: {color}; border-radius: 4px;")
+            except RuntimeError:
+                pass
         self.sync_tab()
 
     def sync_tab(self) -> None:
