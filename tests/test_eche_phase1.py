@@ -1386,7 +1386,10 @@ def test_install_fails_closed_when_main_cannot_be_resolved_or_the_archive_sha_is
 
 
 def test_eche_settings_ui_has_no_url_or_branch_field():
-    text = (Path(__file__).resolve().parents[1] / "waerhouse" / "ui" / "eche_settings.py").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1] / "waerhouse" / "ui"
+    assert not (root / "eche_settings.py").exists()
+    assert not (root / "eche_voice_settings.py").exists()
+    text = (root / "eche_panel.py").read_text(encoding="utf-8")
     lowered = text.lower()
     assert "branch" not in lowered and "github.com" not in lowered and "archive/" not in lowered
 
