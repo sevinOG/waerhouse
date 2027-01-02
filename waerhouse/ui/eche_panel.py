@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -296,11 +297,26 @@ class EchePanel(QWidget):
         btn_row.addWidget(self.install_placeholder_btn)
         btn_row.addStretch(1)
         box.addLayout(btn_row)
+
+        self.install_progress = QProgressBar()
+        self.install_progress.setObjectName("echeInstallProgress")
+        self.install_progress.setTextVisible(False)
+        self.install_progress.setFixedHeight(8)
+        self.install_progress.setVisible(False)
+        box.addWidget(self.install_progress)
+        self.install_status = QLabel("")
+        self.install_status.setObjectName("echeInstallStatus")
+        self.install_status.setWordWrap(True)
+        self.install_status.setVisible(False)
+        box.addWidget(self.install_status)
         box.addStretch(2)
 
         self._placeholder = frame
         self.settings_form = None
         self._root_layout.addWidget(frame, 1)
+        last = getattr(self, "_last_install_result", None)
+        if last and not getattr(self, "_install_busy", False):
+            self._show_install_status(last)
 
     @property
     def _feed_pop(self):
@@ -534,7 +550,179 @@ class EchePanel(QWidget):
         fn = getattr(client, "eche_install", None)
         if not callable(fn):
             return
-        self._host_run_async(fn, lambda _row: self._after_backend_change())
+        if getattr(self, "_install_busy", False):
+            return  # a second click while an install runs does nothing
+        self._install_busy = True
+        self._show_install_status({"phase": "running", "line": "Checking latest version…", "percent": None})
+
+        def started(row) -> None:
+            row = row if isinstance(row, dict) else {}
+            if str(row.get("phase") or "") in ("finished", "failed") and not row.get("already_running"):
+                self._finish_install(row)
+                return
+            self._show_install_status(row if row.get("phase") == "running" else {"phase": "running", "line": "Checking latest version…"})
+            self._start_install_poll()
+
+        def failed(message) -> None:
+            self._finish_install({"phase": "failed", "error": str(message or "") or "Eche could not be installed. Details in logs."})
+
+        runner = getattr(win, "_run", None)
+        if callable(runner):
+            try:
+                runner(fn, started, failed=failed)
+                return
+            except TypeError:
+                pass
+        try:
+            started(fn())
+        except Exception as exc:
+            failed(str(exc))
+
+    def _start_install_poll(self) -> None:
+        timer = getattr(self, "_install_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setInterval(400)
+            timer.timeout.connect(self._poll_install)
+            self._install_timer = timer
+        timer.start()
+
+    def _poll_install(self) -> None:
+        win = self._window()
+        client = getattr(win, "client", None)
+        fn = getattr(client, "eche_install_status", None)
+        if not callable(fn):
+            return
+
+        def got(row) -> None:
+            if not getattr(self, "_install_busy", False):
+                return
+            row = row if isinstance(row, dict) else {}
+            phase = str(row.get("phase") or "")
+            if phase in ("finished", "failed"):
+                self._finish_install(row)
+            elif phase == "running":
+                self._show_install_status(row)
+            elif phase == "idle":
+                # The install that was running is no longer tracked; stop waiting.
+                self._finish_install({"phase": "finished", "line": "The install finished. Check the Eche tab.", "outcome": ""})
+
+        self._host_run_async(fn, got)
+
+    def _install_widgets(self):
+        """(buttons, bar, label) on the placeholder, or None."""
+        if self._placeholder is None or not hasattr(self, "install_progress"):
+            return None
+        try:
+            return [self.install_placeholder_btn], self.install_progress, self.install_status
+        except RuntimeError:
+            return None
+
+    def _embedded_settings(self):
+        if self._embedded is None:
+            return None
+        return getattr(self._embedded, "settings_window", None)
+
+    def _show_install_status(self, row: dict) -> None:
+        phase = str(row.get("phase") or "")
+        line = str(row.get("line") or "")
+        percent = row.get("percent")
+        running = phase == "running"
+        widgets = self._install_widgets()
+        if widgets is not None:
+            buttons, bar, label = widgets
+            for b in buttons:
+                b.setEnabled(not running)
+            bar.setVisible(running)
+            if running:
+                if isinstance(percent, (int, float)):
+                    bar.setRange(0, 100)
+                    bar.setValue(int(percent))
+                else:
+                    bar.setRange(0, 0)  # busy bar when the percent is unknown
+            label.setVisible(bool(line))
+            label.setText(line)
+            color = ""
+            if phase == "failed":
+                color = DANGER_TEXT
+            elif phase == "finished":
+                color = SUCCESS_TEXT
+            label.setStyleSheet(f"color: {color};" if color else "")
+        settings = self._embedded_settings()
+        setter = getattr(settings, "set_install_status", None)
+        if callable(setter):
+            try:
+                setter(dict(row))
+                return
+            except Exception:
+                pass
+        if settings is not None:
+            self._fallback_embedded_status(settings, row)
+
+    def _fallback_embedded_status(self, settings, row: dict) -> None:
+        """Older embedded Eche without set_install_status: add a bar and a line under its buttons."""
+        phase = str(row.get("phase") or "")
+        line = str(row.get("line") or "")
+        percent = row.get("percent")
+        running = phase == "running"
+        buttons = [getattr(settings, n, None) for n in ("install_btn", "update_btn", "rollback_btn")]
+        buttons = [b for b in buttons if b is not None]
+        for b in buttons:
+            b.setEnabled(not running)
+        bar = getattr(self, "_embedded_bar", None)
+        if bar is None or getattr(self, "_embedded_bar_owner", None) is not settings:
+            if not buttons:
+                return
+            parent = buttons[0].parentWidget()
+            layout = parent.layout() if parent is not None else None
+            if layout is None:
+                return
+            bar = QProgressBar(parent)
+            bar.setObjectName("echeInstallProgress")
+            bar.setTextVisible(False)
+            bar.setFixedHeight(8)
+            label = QLabel("", parent)
+            label.setObjectName("echeInstallStatus")
+            label.setWordWrap(True)
+            layout.addWidget(bar)
+            layout.addWidget(label)
+            self._embedded_bar = bar
+            self._embedded_label = label
+            self._embedded_bar_owner = settings
+        label = self._embedded_label
+        bar.setVisible(running)
+        if running:
+            if isinstance(percent, (int, float)):
+                bar.setRange(0, 100)
+                bar.setValue(int(percent))
+            else:
+                bar.setRange(0, 0)
+        label.setVisible(bool(line))
+        label.setText(line)
+        color = DANGER_TEXT if phase == "failed" else (SUCCESS_TEXT if phase == "finished" else "")
+        label.setStyleSheet(f"color: {color};" if color else "")
+
+    def _finish_install(self, row: dict) -> None:
+        timer = getattr(self, "_install_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._install_busy = False
+        phase = str(row.get("phase") or "")
+        outcome = str(row.get("outcome") or "")
+        if phase == "failed":
+            text = str(row.get("error") or row.get("line") or "Eche could not be installed. Details in logs.")
+            self._show_install_status({"phase": "failed", "line": text})
+            return
+        text = str(row.get("line") or "Done")
+        if outcome == "ok" and not text.startswith("Done"):
+            text = "Done. " + text
+        self._last_install_result = {"phase": "finished", "line": text, "outcome": outcome}
+        if outcome == "current":
+            self._show_install_status(self._last_install_result)
+            return
+        self._after_backend_change()
+        # The placeholder may have been replaced by the embedded GUI; show the result wherever it is now.
+        self._show_install_status(self._last_install_result)
 
     def _eche_rollback(self) -> None:
         win = self._window()

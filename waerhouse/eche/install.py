@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import zipfile
 from pathlib import Path
 
@@ -43,9 +44,192 @@ _LATEST_TTL = 300.0
 
 
 class InstallError(RuntimeError):
-    def __init__(self, line: str = _PLAIN):
+    def __init__(self, line: str = _PLAIN, *, reason: str = ""):
         super().__init__(line)
         self.line = line
+        # One short plain reason for the UI ("" when unknown). Never holds secrets.
+        self.reason = reason
+
+
+_STOP_FIRST = "Stop Eche before updating. It is running from the files this update would replace."
+_BUSY = "An Eche install or update is already running."
+_INSTALL_LOCK = threading.Lock()
+
+
+def install_running() -> bool:
+    """True while any install/update in this process holds the install lock."""
+    if _INSTALL_LOCK.acquire(blocking=False):
+        _INSTALL_LOCK.release()
+        return False
+    return True
+
+
+def _short7(text: str) -> str:
+    return str(text or "").strip().lower()[:7]
+
+
+def _redact(text: str) -> str:
+    try:
+        from waerhouse.safety.audit import redact
+
+        return redact(text)
+    except Exception:
+        return str(text)
+
+
+def log_install_failure(exc: BaseException, *, step: str = "", commit: str = "") -> None:
+    """Write the real exception chain and traceback to logs/worker.log (secrets redacted). Never raises."""
+    try:
+        from waerhouse import worker_log
+
+        parts = []
+        seen = set()
+        cur: BaseException | None = exc
+        while cur is not None and id(cur) not in seen and len(parts) < 6:
+            seen.add(id(cur))
+            msg = str(cur)
+            parts.append(f"{type(cur).__name__}: {msg}" if msg else type(cur).__name__)
+            cur = cur.__cause__ or (None if cur.__suppress_context__ else cur.__context__)
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        worker_log.log(
+            "eche_install_failed",
+            _redact(" <- ".join(parts) + "\\n" + tb),
+            step=_redact(step)[:80],
+            commit=_short7(commit),
+        )
+    except Exception:
+        pass
+
+
+def _reason_for(exc: BaseException) -> str:
+    """A short plain reason for the card, from the exception chain."""
+    chain: list[BaseException] = []
+    cur: BaseException | None = exc
+    while cur is not None and cur not in chain and len(chain) < 6:
+        chain.append(cur)
+        cur = cur.__cause__ or (None if cur.__suppress_context__ else cur.__context__)
+    for item in chain:
+        if isinstance(item, InstallError) and item.reason:
+            return item.reason
+    for item in chain:
+        winerr = getattr(item, "winerror", None)
+        if isinstance(item, PermissionError) or winerr in (5, 32, 33):
+            return "Windows could not replace Eche's files because they are in use. Stop Eche and try again"
+        if isinstance(item, subprocess.TimeoutExpired):
+            return "a step took too long and was stopped"
+        if isinstance(item, zipfile.BadZipFile):
+            return "the downloaded archive is damaged"
+    for item in chain:
+        name = type(item).__name__
+        if name in ("URLError", "HTTPError", "gaierror", "timeout", "TimeoutError", "ConnectionError",
+                    "ConnectionResetError", "SSLError") or getattr(item, "url", None) is not None:
+            return "could not reach GitHub"
+        if isinstance(item, OSError) and getattr(item, "errno", None) == 28:
+            return "the disk is full"
+    return ""
+
+
+def _with_reason(line: str, reason: str) -> str:
+    if not reason or reason in line:
+        return line
+    base = line.replace(" Details in logs.", "").rstrip(".")
+    return f"{base}: {reason}. Details in logs."
+
+
+def _venv_python_path(venv: Path) -> Path:
+    return venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+
+
+def _installed_ok(home: Path, short: str) -> bool:
+    """The current install is short and complete, including Eche's own GUI files."""
+    pointer = current_file(home)
+    current = pointer.read_text(encoding="utf-8").strip().lower() if pointer.is_file() else ""
+    if not current or current != short:
+        return False
+    backend = backend_dir(home, short)
+    if not backend.is_dir() or not _venv_python_path(venv_dir(home, short)).is_file():
+        return False
+    return (backend / "gui" / "hosted.py").is_file()
+
+
+def _norm(path) -> str:
+    try:
+        return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")
+    except Exception:
+        return os.path.normcase(str(path)).rstrip("\\/")
+
+
+def _under(path: str, roots: list[str]) -> bool:
+    if not path:
+        return False
+    p = _norm(path)
+    for root in roots:
+        if p == root or p.startswith(root + os.sep) or p.startswith(root + "/"):
+            return True
+    return False
+
+
+def _windows_process_paths() -> list[tuple[int, str]]:
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+    if snap == -1:
+        return []
+
+    class ENTRY(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)), ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    out: list[tuple[int, str]] = []
+    try:
+        entry = ENTRY()
+        entry.dwSize = ctypes.sizeof(ENTRY)
+        ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            pid = int(entry.th32ProcessID)
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if handle:
+                try:
+                    size = wintypes.DWORD(1024)
+                    buf = ctypes.create_unicode_buffer(size.value)
+                    if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                        out.append((pid, buf.value))
+                finally:
+                    k32.CloseHandle(handle)
+            ok = k32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snap)
+    return out
+
+
+def dirs_in_use(dirs: list[Path]) -> bool:
+    """True when another process runs from one of dirs. Best effort; never raises."""
+    roots = [_norm(d) for d in dirs if Path(d).exists()]
+    if not roots:
+        return False
+    me = os.getpid()
+    try:
+        if os.name == "nt":
+            return any(pid != me and _under(path, roots) for pid, path in _windows_process_paths())
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit() or int(entry.name) == me:
+                continue
+            for link in ("exe", "cwd"):
+                try:
+                    target = os.readlink(entry / link)
+                except OSError:
+                    continue
+                if _under(target, roots):
+                    return True
+    except Exception:
+        return False
+    return False
 
 
 def load_pin(path: Path | None = None) -> dict:
@@ -252,11 +436,29 @@ def verify_tree(root: Path, expected: dict[str, str]) -> None:
         raise InstallError(_PLAIN)
 
 
-def _default_download(url: str) -> bytes:
+def _default_download(url: str, on_bytes=None) -> bytes:
     import urllib.request
 
     with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 — pinned archive, no credentials
-        return response.read()
+        if on_bytes is None:
+            return response.read()
+        try:
+            total = int(response.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        chunks: list[bytes] = []
+        got = 0
+        while True:
+            chunk = response.read(64 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += len(chunk)
+            try:
+                on_bytes(got, total)
+            except Exception:
+                pass
+        return b"".join(chunks)
 
 
 def _default_pip(python: str, requirements: Path) -> None:
@@ -268,7 +470,10 @@ def _default_pip(python: str, requirements: Path) -> None:
         **hidden_kwargs(),
     )
     if proc.returncode != 0:
-        raise InstallError(_PLAIN)
+        tail = (proc.stderr or b"").decode("utf-8", "replace").strip()[-1500:]
+        raise InstallError(_PLAIN, reason="installing packages failed") from RuntimeError(
+            f"pip exited {proc.returncode}: {tail}"
+        )
 
 
 def _default_pins(python: str, root: Path) -> str:
@@ -287,7 +492,10 @@ def _default_pins(python: str, root: Path) -> str:
         **hidden_kwargs(),
     )
     if proc.returncode != 0:
-        raise InstallError(_PLAIN)
+        tail = (proc.stderr or b"").decode("utf-8", "replace").strip()[-1500:]
+        raise InstallError(_PLAIN, reason="the official pins check could not run") from RuntimeError(
+            f"pins check exited {proc.returncode}: {tail}"
+        )
     return (proc.stdout or b"").decode("utf-8", "replace").strip()
 
 
@@ -308,18 +516,66 @@ def install(
     audit=None,
     resolve=None,
     activate: bool = True,
+    eche_running=None,
+    force: bool = False,
 ) -> dict:
-    """Install or update. Returns {commit, outcome}. Raises InstallError on failure, current install untouched."""
+    """Install or update. Returns {commit, outcome}. Raises InstallError on failure, current install untouched.
+
+    outcome is "ok", or "current" when the target commit is already installed (nothing is changed).
+    eche_running: optional callable, True while Waerhouse's own Eche process runs.
+    """
+    if not _INSTALL_LOCK.acquire(blocking=False):
+        raise InstallError(_BUSY, reason="already running")
+    try:
+        return _install_locked(
+            home, pin=pin, download=download, pip=pip, pins_ok=pins_ok, progress=progress,
+            make_venv=make_venv, audit=audit, resolve=resolve, activate=activate,
+            eche_running=eche_running, force=force,
+        )
+    finally:
+        _INSTALL_LOCK.release()
+
+
+def _install_locked(
+    home: Path,
+    *,
+    pin=None,
+    download=None,
+    pip=None,
+    pins_ok=None,
+    progress=None,
+    make_venv=None,
+    audit=None,
+    resolve=None,
+    activate: bool = True,
+    eche_running=None,
+    force: bool = False,
+) -> dict:
     started = time.monotonic()
-    say = progress or (lambda _line: None)
-    download = download or _default_download
+    raw_say = progress or (lambda _line: None)
+    state = {"step": ""}
+
+    def say(line: str, percent=None) -> None:
+        state["step"] = line
+        try:
+            raw_say(line, percent)
+        except TypeError:
+            raw_say(line)
+
     pip = pip or _default_pip
     pins_ok = pins_ok or _default_pins
     if pin is None:
-        say("Resolving the latest Eche commit.")
-        commit = (resolve or resolve_main_sha)()
-        if not is_commit_sha(commit):
-            raise InstallError(_PLAIN)
+        say("Checking latest version…")
+        try:
+            commit = (resolve or resolve_main_sha)()
+            if not is_commit_sha(commit):
+                raise InstallError(_PLAIN, reason="GitHub did not return a valid version")
+        except Exception as exc:
+            log_install_failure(exc, step=state["step"])
+            if isinstance(exc, InstallError):
+                exc.line = _with_reason(exc.line, _reason_for(exc))
+                raise
+            raise InstallError(_with_reason(_PLAIN, _reason_for(exc))) from exc
         commit = str(commit).strip().lower()
         baseline = None
         try:
@@ -356,22 +612,50 @@ def install(
 
     def fail(exc: BaseException) -> None:
         """Drop the new tree only. The live venv, backend, and current.txt stay."""
+        log_install_failure(exc, step=state["step"], commit=commit)
         shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(venv_new, ignore_errors=True)
         _audit(audit, commit, "failed", time.monotonic() - started)
+        reason = _reason_for(exc)
         if isinstance(exc, InstallError):
+            exc.line = _with_reason(exc.line, reason)
             raise exc
-        raise InstallError(_PLAIN) from exc
+        raise InstallError(_with_reason(_PLAIN, reason), reason=reason) from exc
 
     try:
-        say("Downloading the Eche backend.")
-        blob = download(archive_url(pin))
+        # Already installed and current: do not download, rebuild, or swap anything.
+        if activate and not force and _installed_ok(home, short):
+            _audit(audit, commit, "current", time.monotonic() - started)
+            line = f"Eche is already up to date ({_short7(commit)})."
+            say(line, 100)
+            return {"commit": commit, "outcome": "current", "line": line}
+        # Refuse early when Eche runs from the folders this install replaces, instead of failing at the swap.
+        running = False
+        if callable(eche_running):
+            try:
+                running = bool(eche_running())
+            except Exception:
+                running = False
+        if (running and activate and previous == short) or dirs_in_use([venv, final]):
+            raise InstallError(_STOP_FIRST, reason="Eche is running")
+        if running and activate:
+            raise InstallError("Stop Eche before updating. Details in logs.", reason="Eche is running")
+        say("Downloading…", 0)
+        if download is None:
+            def on_bytes(got: int, total: int) -> None:
+                if total > 0:
+                    pct = min(100, int(got * 100 / total))
+                    say(f"Downloading… {pct}%", pct)
+
+            blob = _default_download(archive_url(pin), on_bytes=on_bytes)
+        else:
+            blob = download(archive_url(pin))
         say("Checking the archive.")
         import io
 
         archive = zipfile.ZipFile(io.BytesIO(blob))
         if not archive_matches_commit(archive, commit):
-            raise InstallError(_PLAIN)
+            raise InstallError(_PLAIN, reason="the downloaded archive is not the expected version")
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
@@ -401,7 +685,7 @@ def install(
         expected = dict(pin.get("files_sha256") or {})
         if expected:
             verify_tree(staging, expected)
-        say("Creating the environment.")
+        say("Creating the environment…")
         if venv_new.exists():
             shutil.rmtree(venv_new)
         if make_venv is None:
@@ -410,12 +694,15 @@ def install(
                 capture_output=True, timeout=180, **hidden_kwargs(),
             )
             if proc.returncode != 0:
-                raise InstallError(_PLAIN)
+                tail = (proc.stderr or b"").decode("utf-8", "replace").strip()[-1500:]
+                raise InstallError(_PLAIN, reason="creating the Python environment failed") from RuntimeError(
+                    f"venv exited {proc.returncode}: {tail}"
+                )
         else:
             make_venv(venv_new)
         python = venv_new / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
         req = staging / "requirements.txt"
-        say("Installing pinned packages.")
+        say("Installing packages…")
         pip(str(python), req)
         whisper_req = staging / "requirements-whisper.txt"
         if whisper_req.is_file() and (os.environ.get("ECHE_SKIP_WHISPER") or "").strip() != "1":
@@ -442,12 +729,17 @@ def install(
         except Exception:
             shutil.rmtree(staging / "gui", ignore_errors=True)
             shutil.rmtree(staging / "gui.new", ignore_errors=True)
-        say("Checking official pins.")
+        say("Checking official pins…")
         reason = pins_ok(str(python), staging)
         if str(reason or "") != "":
-            raise InstallError(_PLAIN)
+            raise InstallError(_PLAIN, reason="Eche's official pins check failed") from RuntimeError(
+                f"official_pins_ok: {str(reason)[:300]}"
+            )
         for source in RUNTIME.glob("*.py"):
             shutil.copyfile(source, staging / source.name)
+        say("Swapping in…")
+        if dirs_in_use([venv, final]):
+            raise InstallError(_STOP_FIRST, reason="Eche is running")
         venv_old = _move_aside(venv)
         try:
             os.replace(venv_new, venv)
@@ -476,8 +768,8 @@ def install(
                 _write_text(previous_file(home), previous)
             _write_text(pointer, short)
         _audit(audit, commit, "ok", time.monotonic() - started)
-        say("Eche is installed.")
-        return {"commit": commit, "outcome": "ok"}
+        say("Done", 100)
+        return {"commit": commit, "outcome": "ok", "line": f"Eche is installed ({_short7(commit)})."}
     except Exception as exc:
         fail(exc)
         raise
@@ -525,38 +817,59 @@ class InstallJob:
         self.line = ""
         self.ok = False
         self.error = ""
+        self.percent = None
+        self.outcome = ""
+        self.started = 0.0
         self._thread: threading.Thread | None = None
 
+    def alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
     def status(self) -> dict:
-        return {"phase": self.phase, "line": self.line, "ok": self.ok, "error": self.error}
+        elapsed = round(time.monotonic() - self.started, 1) if self.started else 0.0
+        return {
+            "phase": self.phase, "line": self.line, "ok": self.ok, "error": self.error,
+            "percent": self.percent, "outcome": self.outcome, "elapsed": elapsed,
+        }
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
+        if self.alive():
             return
+        self.phase = "running"
+        self.ok = False
+        self.error = ""
+        self.percent = None
+        self.outcome = ""
+        self.line = "Checking latest version…"
+        self.started = time.monotonic()
 
         def run() -> None:
-            self.phase = "running"
-            self.ok = False
-            self.error = ""
-
-            def progress(line: str) -> None:
+            def progress(line: str, percent=None) -> None:
                 self.line = line
+                self.percent = percent
 
             try:
-                install(self.home, progress=progress, **self.kwargs)
+                result = install(self.home, progress=progress, **self.kwargs)
             except InstallError as exc:
                 self.phase = "failed"
                 self.line = exc.line
                 self.error = exc.line
+                self.outcome = "busy" if exc.line == _BUSY else "failed"
+                self.percent = None
                 return
-            except Exception:
+            except Exception as exc:
+                log_install_failure(exc, step=self.line)
                 self.phase = "failed"
-                self.line = _PLAIN
-                self.error = _PLAIN
+                self.line = _with_reason(_PLAIN, _reason_for(exc))
+                self.error = self.line
+                self.outcome = "failed"
+                self.percent = None
                 return
             self.phase = "finished"
             self.ok = True
-            self.line = "Eche is installed."
+            self.percent = 100
+            self.outcome = str((result or {}).get("outcome") or "ok")
+            self.line = str((result or {}).get("line") or "Eche is installed.")
 
         self._thread = threading.Thread(target=run, name="waerhouse-eche-install", daemon=True)
         self._thread.start()

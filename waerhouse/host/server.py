@@ -1355,25 +1355,51 @@ class Host:
         }
 
     def eche_install(self) -> dict:
-        if getattr(getattr(self, "eche", None), "running", False):
-            raise RuntimeError("Stop Eche before installing. Details in logs.")
-        from waerhouse.eche.install import InstallJob
+        from waerhouse.eche.install import InstallJob, install_running
 
-        job = getattr(self, "_eche_job", None)
-        if job is not None and job._thread is not None and job._thread.is_alive():
-            return job.status()
+        with self._eche_install_lock():
+            job = getattr(self, "_eche_job", None)
+            if job is not None and job.alive():
+                row = job.status()
+                row["already_running"] = True
+                return row
+            if install_running():
+                return {
+                    "phase": "running", "line": "An Eche install or update is already running.",
+                    "ok": False, "error": "", "percent": None, "outcome": "", "already_running": True,
+                }
 
-        def audit(event, **fields):
-            record(event, required=True, **fields)
+            def audit(event, **fields):
+                record(event, required=True, **fields)
 
-        self._eche_job = InstallJob(self.store.home, audit=audit)
-        self._eche_job.start()
-        return self._eche_job.status()
+            # The running check lives in install(): an up-to-date install answers
+            # "already up to date" even while Eche runs; otherwise it refuses before downloading.
+            self._eche_job = InstallJob(
+                self.store.home, audit=audit,
+                eche_running=lambda: bool(getattr(getattr(self, "eche", None), "running", False)),
+            )
+            self._eche_job.start()
+            return self._eche_job.status()
+
+    def _eche_install_lock(self):
+        lock = getattr(self, "_eche_job_lock", None)
+        if lock is None:
+            import threading
+
+            lock = threading.Lock()
+            self._eche_job_lock = lock
+        return lock
 
     def eche_install_status(self) -> dict:
+        from waerhouse.eche.install import install_running
+
         job = getattr(self, "_eche_job", None)
-        if job is None:
-            return {"phase": "idle", "line": "", "ok": False, "error": ""}
+        if job is None or (not job.alive() and job.phase == "idle"):
+            if install_running():
+                return {"phase": "running", "line": "An Eche install or update is already running.",
+                        "ok": False, "error": "", "percent": None, "outcome": ""}
+            if job is None:
+                return {"phase": "idle", "line": "", "ok": False, "error": "", "percent": None, "outcome": ""}
         return job.status()
 
     def eche_rollback(self) -> dict:
