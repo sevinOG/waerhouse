@@ -46,31 +46,42 @@ def test_child_env_gains_the_runtime_url_only_when_asked(tmp_path):
 
 
 def test_runtime_toggle_applies_and_restores_through_settings_client(qtbot):
-    from waerhouse.ui.eche_settings import EcheSettings
+    from types import SimpleNamespace
+    from waerhouse.ui.eche_panel import EchePanel
 
-    class _Fake:
-        def __init__(self):
-            self.applied = []
+    eche_calls = []
+    wh_calls = []
+    state = {"provider_backend": "cloud", "ollama_model": "old-model"}
+    wh_state = {"eche_use_runtime": False, "eche_runtime_previous": {}}
 
-        def apply(self, changes, **_kw):
-            self.applied.append(dict(changes))
-            notice = RESTART_NOTICE if any(key in {"provider_backend", "ollama_model"} for key in changes) else ""
-            return {"ok": True, "keys": list(changes), "notice": notice}
+    class _Client:
+        def eche_settings(self, changes):
+            eche_calls.append(dict(changes))
+            state.update(changes)
+            notice = RESTART_NOTICE if any(k in {"provider_backend", "ollama_model"} for k in changes) else ""
+            return {"ok": True, "notice": notice}
 
-    form = EcheSettings()
-    qtbot.addWidget(form)
-    assert form.runtime_note.text() == "Eche's image check still uses Ollama on 11434 (or its cloud checker)."
-    form.set_runtime(False, ["hero", "qwen"])
-    form.use_runtime.setChecked(True)
-    form.runtime_model.setCurrentIndex(form.runtime_model.findText("hero"))
-    fake = _Fake()
-    turned_on = form.apply_runtime(
-        fake, current={"provider_backend": "cloud", "ollama_model": "old-model"}, previous={},
-    )
-    assert fake.applied[0] == {"provider_backend": "ollama", "ollama_model": "hero"}
-    assert turned_on["previous"] == {"provider_backend": "cloud", "ollama_model": "old-model"}
+        def eche_settings_read(self):
+            return {"values": dict(state), "secrets_set": {}}
+
+        def get_settings(self):
+            return dict(wh_state)
+
+        def save_settings(self, patch):
+            wh_calls.append(dict(patch))
+            wh_state.update(patch)
+            return dict(wh_state)
+
+    host = SimpleNamespace(client=_Client())
+    panel = EchePanel(host)
+    qtbot.addWidget(panel)
+    panel._last_values = dict(state)
+
+    turned_on = panel._host_save_settings({}, {"enabled": True, "model": "hero", "previous": {}})
+    assert eche_calls[0] == {"provider_backend": "ollama", "ollama_model": "hero"}
+    assert wh_state["eche_runtime_previous"] == {"provider_backend": "cloud", "ollama_model": "old-model"}
     assert turned_on["notice"] == RESTART_NOTICE
-    form.use_runtime.setChecked(False)
-    turned_off = form.apply_runtime(fake, previous=turned_on["previous"])
-    assert fake.applied[1] == {"provider_backend": "cloud", "ollama_model": "old-model"}
+
+    turned_off = panel._host_save_settings({}, {"enabled": False, "model": "hero", "previous": wh_state["eche_runtime_previous"]})
+    assert eche_calls[1] == {"provider_backend": "cloud", "ollama_model": "old-model"}
     assert turned_off["notice"] == RESTART_NOTICE

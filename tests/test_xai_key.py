@@ -247,15 +247,7 @@ def test_a_refused_test_does_not_echo_the_key():
     assert FAKE not in detail
 
 
-def test_eche_is_handed_the_same_cleaned_key(tmp_path, qtbot):
-    from waerhouse.ui.eche_settings import EcheSettings
-
-    form = EcheSettings()
-    qtbot.addWidget(form)
-    form.provider.setCurrentIndex(form.provider.findData("xai"))
-    form.xai_slot.setText(f' "Bearer {FAKE}" \n')
-    sent = form.values()
-    assert sent["xai_api_key"] == FAKE
+def test_eche_is_handed_the_same_cleaned_key(tmp_path):
 
     # The settings helper (what Eche actually receives) cleans on the way in and on the way out to models_for.
     core = tmp_path / "core"

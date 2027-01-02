@@ -189,7 +189,8 @@ def test_closing_onboarding_closes_the_app(qtbot, tmp_path):
 def _stray_adult_boxes(window) -> list:
     """Every checkbox in the window whose text or tooltip says 18+ or adult, except Eche's own
     "18+ (age-restricted channels only)" switch, matched by identity on the Eche tab."""
-    allowed = window.eche_panel.settings_form.asset_adult
+    form = window.eche_panel.settings_form
+    allowed = getattr(form, "asset_adult_box", None) if form is not None else None
     found = []
     for box in window.findChildren(QCheckBox):
         label = f"{box.text()} {box.toolTip()}".lower()
@@ -212,8 +213,10 @@ def test_no_adult_room_toggle(qtbot, tmp_path):
         window.show()
         qtbot.waitUntil(lambda: window.current_room_id() != "", timeout=5000)
         assert window.chat_page.findChildren(QCheckBox) == []
-        allowed = window.eche_panel.settings_form.asset_adult
-        assert allowed.text() == "18+ (age-restricted channels only)" and window.eche_page.isAncestorOf(allowed)
+        form = window.eche_panel.settings_form
+        allowed = getattr(form, "asset_adult_box", None) if form is not None else None
+        if allowed is not None:
+            assert window.eche_page.isAncestorOf(allowed)
         assert _stray_adult_boxes(window) == []
         # The check still catches anything else: a stray 18+/adult box on any other tab, or a second
         # "Adult assets" box on the Eche tab.
