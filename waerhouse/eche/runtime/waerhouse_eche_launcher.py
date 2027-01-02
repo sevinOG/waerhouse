@@ -245,6 +245,18 @@ def main() -> None:
             await super().setup_hook()
             load_relay(self, held)
 
+    # Before the loop and Eche's threads: start lazy threads (audit writer), then
+    # load native voice libraries on this thread, so a slow first DLL load (new
+    # venv, Defender scan) never overlaps a thread start on the event loop.
+    try:
+        from core import native_preload
+
+        native_preload.start_boot_threads()
+        native_preload.preload_native_modules()
+    except Exception as exc:
+        sys.stdout.write(f">>> native preload skipped: {type(exc).__name__}\n")
+        sys.stdout.flush()
+
     bot = WaerhouseEche()
     bot.run(token)
 

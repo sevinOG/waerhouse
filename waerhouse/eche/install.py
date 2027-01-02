@@ -369,6 +369,80 @@ def _slip(rel: str) -> bool:
     return ".." in text.split("/")
 
 
+_REQ_FILES = ("requirements.txt", "requirements-whisper.txt", "requirements-voice.txt")
+_REUSE_MARKER = ".waerhouse-requirements-sha256"
+
+
+def requirements_fingerprint(root: Path) -> str:
+    """Hash of the requirement files (names and bytes) plus the optional-package skip flags."""
+    h = hashlib.sha256()
+    for name in _REQ_FILES:
+        h.update(name.encode("utf-8") + b"\0")
+        path = Path(root) / name
+        h.update(path.read_bytes() if path.is_file() else b"<missing>")
+        h.update(b"\0")
+    for flag in ("ECHE_SKIP_WHISPER", "ECHE_SKIP_VOICE"):
+        h.update(flag.encode() + b"=" + (os.environ.get(flag) or "").strip().encode() + b"\0")
+    return h.hexdigest()
+
+
+def _venv_fingerprint(home: Path, short: str) -> str:
+    """Fingerprint recorded in the venv, else computed from that backend's requirement files."""
+    marker = venv_dir(home, short) / _REUSE_MARKER
+    try:
+        if marker.is_file():
+            return marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    backend = backend_dir(home, short)
+    if backend.is_dir() and (backend / "requirements.txt").is_file():
+        return requirements_fingerprint(backend)
+    return ""
+
+
+def _reuse_source_venv(home: Path, short: str, previous: str, fingerprint: str) -> Path | None:
+    """An existing venv whose requirements match, preferring the current install's."""
+    order: list[str] = []
+    if previous:
+        order.append(previous)
+    try:
+        others = sorted(
+            (p for p in eche_root(home).glob("venv-*") if p.is_dir() and not p.name.endswith((".new", ".old"))),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        others = []
+    order.extend(p.name[len("venv-"):] for p in others)
+    for cand in order:
+        if not cand or cand == short:
+            continue
+        venv = venv_dir(home, cand)
+        if not _venv_python_path(venv).is_file():
+            continue
+        if _venv_fingerprint(home, cand) == fingerprint:
+            return venv
+    return None
+
+
+def _copy_venv(src: Path, dst: Path) -> None:
+    """Copy a venv, hardlinking files when the filesystem allows (fast, same bytes)."""
+    def link_or_copy(a, b):
+        try:
+            os.link(a, b)
+        except OSError:
+            shutil.copy2(a, b)
+
+    shutil.copytree(src, dst, symlinks=True, copy_function=link_or_copy)
+
+
+def _write_fingerprint(venv: Path, fingerprint: str) -> None:
+    try:
+        (venv / _REUSE_MARKER).write_text(fingerprint + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _move_aside(dest: Path) -> Path | None:
     """Rename dest to dest.old. None when dest is not there."""
     if not dest.exists():
@@ -750,10 +824,29 @@ def _install_locked(
         expected = dict(pin.get("files_sha256") or {})
         if expected:
             verify_tree(staging, expected)
-        say("Creating the environment…")
-        if venv_new.exists():
-            shutil.rmtree(venv_new)
+        fingerprint = requirements_fingerprint(staging)
+        reuse = None
         if make_venv is None:
+            try:
+                reuse = _reuse_source_venv(home, short, previous, fingerprint)
+            except Exception:
+                reuse = None
+        if reuse is not None:
+            say("Reusing the existing environment (same packages)…")
+            if venv_new.exists():
+                shutil.rmtree(venv_new)
+            try:
+                _copy_venv(reuse, venv_new)
+            except Exception:
+                shutil.rmtree(venv_new, ignore_errors=True)
+                reuse = None
+        if reuse is None:
+            say("Creating the environment…")
+        if reuse is None and venv_new.exists():
+            shutil.rmtree(venv_new)
+        if reuse is not None:
+            pass  # copied from an existing venv with the same requirements
+        elif make_venv is None:
             proc = subprocess.run(
                 [sys_executable(), "-m", "venv", str(venv_new)],
                 capture_output=True, timeout=180, **hidden_kwargs(),
@@ -767,10 +860,11 @@ def _install_locked(
             make_venv(venv_new)
         python = venv_new / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
         req = staging / "requirements.txt"
-        say("Installing packages…")
-        pip(str(python), req)
+        if reuse is None:
+            say("Installing packages…")
+            pip(str(python), req)
         whisper_req = staging / "requirements-whisper.txt"
-        if whisper_req.is_file() and (os.environ.get("ECHE_SKIP_WHISPER") or "").strip() != "1":
+        if reuse is None and whisper_req.is_file() and (os.environ.get("ECHE_SKIP_WHISPER") or "").strip() != "1":
             say("Installing optional speech-to-text packages.")
             try:
                 pip(str(python), whisper_req)
@@ -779,7 +873,7 @@ def _install_locked(
         # Optional Discord voice packages (voice receive, Kokoro speech). Same rules as whisper:
         # only when the Eche version ships the file, and a failure never fails the install.
         voice_req = staging / "requirements-voice.txt"
-        if voice_req.is_file() and (os.environ.get("ECHE_SKIP_VOICE") or "").strip() != "1":
+        if reuse is None and voice_req.is_file() and (os.environ.get("ECHE_SKIP_VOICE") or "").strip() != "1":
             say("Installing optional voice packages.")
             try:
                 pip(str(python), voice_req)
@@ -826,6 +920,7 @@ def _install_locked(
             shutil.rmtree(venv_old, ignore_errors=True)
         if backend_old is not None and backend_old.exists():
             shutil.rmtree(backend_old, ignore_errors=True)
+        _write_fingerprint(venv, fingerprint)
         # Pre-warm native voice DLLs at the FINAL venv path so Windows Defender caches the
         # scan before the user presses Run. Never fails the install.
         say(_PREWARM_LINE)
