@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -83,17 +84,23 @@ def _scan_cog_modules(root: Path) -> list[str]:
     return found
 
 
-def _load_eche_hosted_module(backend_root: Path):
-    """Import gui.hosted from the given Eche backend root, reloading if the root changed."""
+_ECHE_BACKEND_PACKAGES = ("gui", "core", "voice", "cogs", "config")
+
+
+def _load_eche_hosted_module(backend_root: Path, *, force: bool = False):
+    """Import gui.hosted from the given Eche backend root, purging old backend modules on change."""
     root_str = str(Path(backend_root).resolve())
     loaded_root = getattr(_load_eche_hosted_module, "_loaded_root", None)
-    if loaded_root != root_str:
+    if force or loaded_root != root_str:
         for mod_name in list(sys.modules):
-            if mod_name == "gui" or mod_name.startswith("gui.") or mod_name == "core" or mod_name.startswith("core."):
+            if any(mod_name == pkg or mod_name.startswith(f"{pkg}.") for pkg in _ECHE_BACKEND_PACKAGES):
                 sys.modules.pop(mod_name, None)
+        if loaded_root and loaded_root != root_str and loaded_root in sys.path:
+            sys.path.remove(loaded_root)
         if root_str in sys.path:
             sys.path.remove(root_str)
         sys.path.insert(0, root_str)
+        importlib.invalidate_caches()
         _load_eche_hosted_module._loaded_root = root_str
     import gui.hosted as hosted_mod
 
@@ -168,6 +175,13 @@ class EchePanel(QWidget):
         return None, "install"
 
     def _clear_body(self) -> None:
+        old_settings = self._embedded_settings()
+        if old_settings is not None:
+            try:
+                old_settings.close()
+                old_settings.deleteLater()
+            except RuntimeError:
+                pass
         while self._root_layout.count():
             item = self._root_layout.takeAt(0)
             w = item.widget()
@@ -177,6 +191,9 @@ class EchePanel(QWidget):
         self._embedded = None
         self._placeholder = None
         self._mounted_root = None
+        self._embedded_bar = None
+        self._embedded_label = None
+        self._embedded_bar_owner = None
         self.dot = None
         self.title_dot = None
         self.run_btn = None
@@ -184,9 +201,9 @@ class EchePanel(QWidget):
         self.default_tools = None
         self.admin_tools = None
 
-    def _mount_embedded_gui(self) -> bool:
+    def _mount_embedded_gui(self, *, force: bool = False) -> bool:
         gui_root, missing = self._resolve_gui_root()
-        if gui_root is not None and self._mounted_root == gui_root and self._embedded is not None:
+        if not force and gui_root is not None and self._mounted_root == gui_root and self._embedded is not None:
             return True
 
         self._clear_body()
@@ -207,7 +224,7 @@ class EchePanel(QWidget):
                 pass
 
         try:
-            hosted_mod = _load_eche_hosted_module(gui_root)
+            hosted_mod = _load_eche_hosted_module(gui_root, force=force)
             adapter_kwargs = {
                 "start_bot": self._run,
                 "stop_bot": self._stop,
@@ -788,7 +805,7 @@ class EchePanel(QWidget):
         self._host_run_async(fn, lambda _row: self._after_backend_change())
 
     def _after_backend_change(self) -> None:
-        self._mount_embedded_gui()
+        self._mount_embedded_gui(force=True)
         self._refresh_versions()
         self._load_saved()
 

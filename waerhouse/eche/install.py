@@ -504,6 +504,69 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+
+_PREWARM_MODULES = ("numpy", "onnxruntime", "kokoro_onnx", "ctranslate2", "faster_whisper")
+_PREWARM_TIMEOUT_S = 600.0
+_PREWARM_LINE = "Preparing voice libraries (first run after update can take a minute)…"
+_PREWARM_CODE = (
+    "import importlib, time\n"
+    "out = []\n"
+    f"for name in {_PREWARM_MODULES!r}:\n"
+    "    t0 = time.monotonic()\n"
+    "    try:\n"
+    "        importlib.import_module(name)\n"
+    "        out.append(f'{name}:{time.monotonic() - t0:.2f}s')\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "print(', '.join(out))\n"
+)
+
+
+def _log_prewarm(message: str) -> None:
+    try:
+        from waerhouse import worker_log
+
+        worker_log.record(f"eche_prewarm {_redact(message)}")
+    except Exception:
+        pass
+
+
+def _default_prewarm(python: str, *, timeout: float = _PREWARM_TIMEOUT_S) -> dict:
+    """Import heavy native voice modules in a hidden child process so AV scans happen at update time.
+
+    Never raises: a timeout or failure is logged and does not fail the Eche update.
+    """
+    py = Path(python) if python else None
+    if py is None or not py.is_file():
+        return {"ok": False, "skipped": True, "reason": "missing python"}
+    try:
+        if py.stat().st_size == 0:
+            return {"ok": False, "skipped": True, "reason": "stub python"}
+    except OSError:
+        return {"ok": False, "skipped": True, "reason": "unreadable python"}
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [str(py), "-c", _PREWARM_CODE],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            **hidden_kwargs(),
+        )
+        elapsed = round(time.monotonic() - t0, 2)
+        detail = (proc.stdout or "").strip() or "none"
+        _log_prewarm(f"exit={proc.returncode} elapsed={elapsed}s loaded={detail}")
+        return {"ok": proc.returncode == 0, "elapsed": elapsed, "loaded": detail}
+    except subprocess.TimeoutExpired:
+        elapsed = round(time.monotonic() - t0, 2)
+        _log_prewarm(f"timeout after {elapsed}s")
+        return {"ok": False, "elapsed": elapsed, "reason": "timeout"}
+    except Exception as exc:
+        elapsed = round(time.monotonic() - t0, 2)
+        _log_prewarm(f"error after {elapsed}s: {type(exc).__name__}: {exc}")
+        return {"ok": False, "elapsed": elapsed, "reason": str(exc)}
+
+
 def install(
     home: Path,
     *,
@@ -518,6 +581,7 @@ def install(
     activate: bool = True,
     eche_running=None,
     force: bool = False,
+    prewarm=None,
 ) -> dict:
     """Install or update. Returns {commit, outcome}. Raises InstallError on failure, current install untouched.
 
@@ -530,7 +594,7 @@ def install(
         return _install_locked(
             home, pin=pin, download=download, pip=pip, pins_ok=pins_ok, progress=progress,
             make_venv=make_venv, audit=audit, resolve=resolve, activate=activate,
-            eche_running=eche_running, force=force,
+            eche_running=eche_running, force=force, prewarm=prewarm,
         )
     finally:
         _INSTALL_LOCK.release()
@@ -550,6 +614,7 @@ def _install_locked(
     activate: bool = True,
     eche_running=None,
     force: bool = False,
+    prewarm=None,
 ) -> dict:
     started = time.monotonic()
     raw_say = progress or (lambda _line: None)
@@ -761,6 +826,14 @@ def _install_locked(
             shutil.rmtree(venv_old, ignore_errors=True)
         if backend_old is not None and backend_old.exists():
             shutil.rmtree(backend_old, ignore_errors=True)
+        # Pre-warm native voice DLLs at the FINAL venv path so Windows Defender caches the
+        # scan before the user presses Run. Never fails the install.
+        say(_PREWARM_LINE)
+        final_python = venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+        try:
+            (prewarm or _default_prewarm)(str(final_python))
+        except Exception as exc:
+            log_install_failure(exc, step=state["step"], commit=commit)
         # activate=False prepares the backend and venv side by side without moving current.txt
         # (the phone version switcher flips the pointer itself, after Eche is stopped).
         if activate:
