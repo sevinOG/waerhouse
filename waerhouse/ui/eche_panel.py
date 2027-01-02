@@ -27,6 +27,7 @@ _BACKEND_NAMES = {
     "ollama": "Ollama",
     "xai": "xAI",
     "meta": "Meta",
+    "gemini": "Gemini",
     "llamacpp": "llama.cpp",
 }
 _RESTART_KEYS = tuple(sorted(RESTART_KEYS))
@@ -562,6 +563,7 @@ class EchePanel(QWidget):
             "openrouter": "openrouter_model",
             "xai": "xai_model",
             "meta": "meta_model",
+            "gemini": "gemini_model",
             "llamacpp": "llamacpp_model",
         }.get(backend, "cloud_model")
         model = str(vals.get(model_key) or "").strip()
@@ -578,6 +580,7 @@ class EchePanel(QWidget):
             "openrouter": "openrouter_reasoning",
             "xai": "xai_reasoning",
             "meta": "meta_reasoning",
+            "gemini": "cloud_reasoning",
             "llamacpp": "ollama_reasoning",
         }.get(backend, "cloud_reasoning")
         on = str(vals.get(rkey) or "").strip().lower() in ("1", "true", "yes", "on")
